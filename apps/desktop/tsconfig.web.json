@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "types": ["vite/client"],
+    // The renderer type-checks the copied Hubble editor's source along with its
+    // own, and that code was written without this check. The editor packages
+    // check themselves with their own settings.
+    "noUncheckedIndexedAccess": false
+  },
+  "include": ["src/renderer/src", "src/shared", "tests/renderer"]
+}

@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "app": {
+      "command": "${PROJECT_MANAGER_NODE:-node}",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/dist/app-tools.mjs"],
+      "env": { "ELECTRON_RUN_AS_NODE": "1" }
+    }
+  }
+}

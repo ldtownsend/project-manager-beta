@@ -1,0 +1,18 @@
+{
+  "description": "Refuses Claude's Write, Edit or MultiEdit of a work-items/*.md file before it happens: Work Items live in Azure DevOps or Local storage, not in files.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "ELECTRON_RUN_AS_NODE=1 \"${PROJECT_MANAGER_NODE:-node}\" \"${CLAUDE_PLUGIN_ROOT}/dist/check-work-item.mjs\"",
+            "timeout": 30,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "name": "project-manager",
+  "version": "0.1.0",
+  "description": "Project Manager's own plugin: the Work Item rules, a check after Claude writes a Work Item, and tools that act on the app's Workspace. The app loads it into its Chats; it is never installed."
+}

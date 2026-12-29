@@ -1,0 +1,196 @@
+/*
+ * What the copied components need beyond the app's own theme. The app's Tailwind build owns the
+ * classes: its styles.css imports this file after its own `@theme`, and the `@source` below makes
+ * it generate the classes used here. On its own this file does nothing.
+ *
+ * The copied components' token names, valued from the app's tokens (`--card`, `--muted`, `--brand`...) and the
+ * Tailwind palette the app already uses for status colours. Light and dark follow
+ * `prefers-color-scheme`, as the app does.
+ */
+@source './';
+@source not './**/*.test.*';
+
+/* Base UI writes these on every scroll step; without inheritance only the viewport restyles. */
+@property --scroll-area-overflow-x-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --scroll-area-overflow-x-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --scroll-area-overflow-y-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --scroll-area-overflow-y-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+:root {
+  --control-radius: var(--radius-md);
+  --command-shell-inset: 0.5rem;
+  --command-content-inset: 1rem;
+  --command-selected: color-mix(in srgb, var(--foreground) 6%, transparent);
+  --command-highlight: color-mix(in srgb, var(--foreground) 9%, transparent);
+  --chat-content-max-width: 46rem;
+  --thread-details-panel-width: 17.5rem;
+  /* Sheets sit under dialogs and popovers (50 and up). */
+  --z-sheet: 46;
+  --app-scrollbar-thumb: color-mix(in srgb, var(--foreground) 20%, transparent);
+  --app-scrollbar-thumb-hover: color-mix(in srgb, var(--foreground) 32%, transparent);
+
+  --placeholder: var(--muted-foreground);
+  --secondary-label: var(--muted-foreground);
+  --icon-muted: var(--muted-foreground);
+  --message-surface: var(--secondary);
+  --message-foreground: var(--foreground);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-muted-foreground: var(--muted-foreground);
+  --sidebar-control-surface: var(--muted);
+  --sidebar-border: var(--border);
+
+  --error: var(--destructive);
+  --error-foreground: var(--color-red-700);
+  --error-surface: color-mix(in srgb, var(--error) 8%, transparent);
+  --destructive-foreground: var(--error-foreground);
+  --info: var(--brand);
+  --info-foreground: var(--brand);
+  --success: var(--color-emerald-500);
+  --success-foreground: var(--color-emerald-700);
+  --warning: var(--color-amber-500);
+  --warning-foreground: var(--color-amber-700);
+  --warning-surface: color-mix(in srgb, var(--warning) 8%, transparent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --error-foreground: var(--color-red-400);
+    --error-surface: color-mix(in srgb, var(--error) 16%, transparent);
+    --success-foreground: var(--color-emerald-400);
+    --warning-foreground: var(--color-amber-400);
+    --warning-surface: color-mix(in srgb, var(--warning) 16%, transparent);
+  }
+}
+
+@theme inline {
+  /* Steps below Tailwind's text-xs for dense rows. lib/utils.ts tells tailwind-merge they are sizes. */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: calc(1 / 0.6875);
+  --text-3xs: 0.625rem;
+  --text-3xs--line-height: calc(0.875 / 0.625);
+  --text-4xs: 0.5rem;
+  --text-4xs--line-height: 1;
+  --text-5xs: 0.4375rem;
+  --text-5xs--line-height: 1;
+
+  /* The composer's elevation, shared with the banners attached to it. */
+  --shadow-composer: 0 1px 2px rgb(0 0 0 / 5%);
+  --shadow-composer-dark: 0 14px 32px -18px rgb(0 0 0 / 75%);
+  /* Dark-mode shade where a banner meets the composer below it: 10px fading up from the seam. */
+  --background-image-composer-seam-above:
+    linear-gradient(var(--chat-composer-attached-tint), var(--chat-composer-attached-tint)),
+    linear-gradient(
+      to top,
+      transparent 0 var(--chat-composer-attachment-overlap),
+      var(--chat-composer-attached-seam, rgb(0 0 0 / 18%)) var(--chat-composer-attachment-overlap),
+      transparent calc(var(--chat-composer-attachment-overlap) + 10px)
+    );
+
+  --color-placeholder: var(--placeholder);
+  --color-secondary-label: var(--secondary-label);
+  --color-icon-muted: var(--icon-muted);
+  --color-message: var(--message-surface);
+  --color-message-foreground: var(--message-foreground);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-muted-foreground: var(--sidebar-muted-foreground);
+  --color-sidebar-control-surface: var(--sidebar-control-surface);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-error: var(--error);
+  --color-error-foreground: var(--error-foreground);
+  --color-error-surface: var(--error-surface);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-warning-surface: var(--warning-surface);
+
+  --animate-skeleton: skeleton 2.4s infinite;
+  @keyframes skeleton {
+    /* One opacity breath, stepped so the compositor draws a few frames a cycle, not one per vsync. */
+    0%,
+    42% {
+      opacity: 1;
+      animation-timing-function: steps(4);
+    }
+    50%,
+    92% {
+      opacity: 0.55;
+      animation-timing-function: steps(4);
+    }
+    100% {
+      opacity: 1;
+    }
+  }
+}
+
+/* Spins only while on screen: lib/visibleAnimation.ts sets the two variables. */
+@utility visible-animate-spin {
+  animation: var(--animate-spin);
+  animation-play-state: var(--visible-animation-state, paused);
+  will-change: var(--visible-animation-will-change, auto);
+}
+
+/* Fades a scroller's ends and keeps its scrollbar lane opaque. */
+@utility virtualized-scroll-fade {
+  mask-image: var(--virtualized-scroll-fade-mask), linear-gradient(black, black);
+  mask-position: left, right;
+  mask-repeat: no-repeat;
+  mask-size:
+    calc(100% - 6px) 100%,
+    6px 100%;
+}
+
+@layer base {
+  /*
+   * The components write a bare `border`, which Tailwind 4 colours with the text. The page they came
+   * from set the colour on every element; here only the package's parts (they carry a data-slot) get
+   * it, at zero specificity.
+   */
+  :where([data-slot]) {
+    border-color: var(--border);
+  }
+  /* Base UI's modal backdrop takes no className: below popups (z-130), above sticky headers. */
+  [data-base-ui-inert]:has(+ [data-slot$='-positioner']) {
+    z-index: 129;
+  }
+}
+
+@layer components {
+  /* The width the timeline and the composer share. */
+  .chat-content-lane {
+    margin-inline: auto;
+    width: 100%;
+    min-width: 0;
+    max-width: var(--chat-content-max-width);
+  }
+  /* AnimatedHeight owns resizing for its contents, so a collapsible in it takes its final height at once. */
+  [data-slot='animated-height'] [data-slot='collapsible-panel'] {
+    height: auto !important;
+    transition: none !important;
+  }
+  [data-slot='animated-height'] [data-slot='collapsible-panel'][data-closed] {
+    display: none;
+  }
+  .chat-scroll-to-bottom {
+    inset-inline: 0;
+  }
+}

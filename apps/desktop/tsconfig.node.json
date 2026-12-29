@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": ["node"]
+  },
+  "include": ["src/main", "src/preload", "src/shared", "src/plugin", "src/relay", "tests", "electron.vite.config.ts", "plugin.vite.config.ts", "relay.vite.config.ts", "vitest.config.ts", "playwright.config.ts"],
+  "exclude": ["tests/renderer"]
+}

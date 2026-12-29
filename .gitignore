@@ -1,0 +1,5 @@
+# Dependencies and build output: pnpm run setup and pnpm dev make these.
+node_modules/
+out/
+dist/
+apps/desktop/plugin/dist/

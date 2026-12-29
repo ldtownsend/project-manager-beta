@@ -1,0 +1,325 @@
+/* dockview's CSS goes in its own layer below Tailwind's components and utilities, so our classes win (#15). */
+@layer theme, base, dockview, components, utilities;
+@import 'tailwindcss';
+@import 'dockview-react/dist/styles/dockview.css' layer(dockview);
+
+/* Copied editor components (Hubble's EditorView subset) use their classes from here. */
+@source '../../../../../packages/editor-ui/src';
+
+/* The Chat's parts copied from T3 Code (Work Items 268, 270): their token names, and their classes. */
+@import '@pm/chat-ui/styles.css';
+
+/*
+ * The app's theme, with Hubble's token names (packages/ui/src/theme.css) so the
+ * copied editor needs no changes. Values are the app's own: --brand is the app's
+ * blue; --accent is a hover tint and --selected a stronger one, as in Hubble.
+ */
+:root {
+  /* Native controls, scrollbars included, follow light and dark mode. */
+  color-scheme: light dark;
+  --brand: oklch(0.55 0.15 260);
+  --brand-accent: oklch(0.55 0.15 260);
+  --brand-accent-foreground: oklch(0.99 0 0);
+  --background: oklch(0.99 0 0);
+  --foreground: oklch(0.24 0.01 260);
+  --card: oklch(0.995 0 0);
+  --card-foreground: var(--foreground);
+  --popover: oklch(0.995 0 0);
+  --popover-foreground: var(--foreground);
+  --primary: var(--brand);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.965 0.003 260);
+  --secondary-foreground: var(--foreground);
+  --muted: oklch(0.96 0.003 260);
+  --muted-foreground: oklch(0.52 0.01 260);
+  --accent: oklch(0.94 0.02 260);
+  --accent-foreground: var(--foreground);
+  --selected: oklch(0.88 0.06 260);
+  --selected-foreground: var(--foreground);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.91 0.005 260);
+  --input: oklch(0.91 0.005 260);
+  --ring: var(--brand);
+  --radius: 0.625rem;
+  --radius-popover: var(--radius);
+  --radius-row: 0.375rem;
+  --radius-inner: 0.25rem;
+  --font-size-content: 1rem;
+  --shadow-overlay-value: 0 8px 24px rgb(17 24 39 / 0.1), 0 1px 3px rgb(17 24 39 / 0.08);
+  --cursor-motion-duration: 105ms;
+  --cursor-motion-easing: linear(0, 0.44 25%, 0.75 50%, 0.94 75%, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --brand: oklch(0.68 0.14 260);
+    --brand-accent: oklch(0.68 0.14 260);
+    --brand-accent-foreground: oklch(0.18 0.01 260);
+    --background: oklch(0.2 0.006 260);
+    --foreground: oklch(0.92 0.005 260);
+    --card: oklch(0.24 0.008 260);
+    --popover: oklch(0.24 0.008 260);
+    --primary-foreground: oklch(0.18 0.01 260);
+    --secondary: oklch(0.27 0.008 260);
+    --muted: oklch(0.25 0.008 260);
+    --muted-foreground: oklch(0.68 0.01 260);
+    --accent: oklch(0.3 0.03 260);
+    --selected: oklch(0.38 0.07 260);
+    --destructive: oklch(0.704 0.191 22.216);
+    --border: oklch(0.32 0.01 260);
+    --input: oklch(0.34 0.01 260);
+    --shadow-overlay-value: 0 8px 24px rgb(0 0 0 / 0.4), 0 1px 3px rgb(0 0 0 / 0.3);
+  }
+}
+
+@theme inline {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --color-brand: var(--brand);
+  --color-brand-accent: var(--brand-accent);
+  --color-brand-accent-foreground: var(--brand-accent-foreground);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-selected: var(--selected);
+  --color-selected-foreground: var(--selected-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --shadow-overlay: var(--shadow-overlay-value);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --ease-snappy: cubic-bezier(0.2, 0, 0, 1);
+  --ease-cursor-motion: var(--cursor-motion-easing);
+  --default-transition-duration: 180ms;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--selected) 70%, transparent);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+/* The window is the app's chrome: nothing inside it may scroll the page itself (hidden tabs stay laid out in dockview's overlay). */
+html,
+body {
+  overflow: hidden;
+}
+
+body {
+  margin: 0;
+  background: var(--color-background);
+  color: var(--color-foreground);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* dockview's light theme, recoloured with the app's tokens so it follows light and dark mode. */
+.pm-shell .dockview-theme-light {
+  /* dockview's theme sets color-scheme: light, which would keep its scrollbars light in dark mode. */
+  color-scheme: inherit;
+  --dv-group-view-background-color: var(--color-background);
+  --dv-tabs-and-actions-container-background-color: var(--color-muted);
+  --dv-tabs-and-actions-container-font-size: 12px;
+  --dv-tabs-and-actions-container-height: 32px;
+  --dv-activegroup-visiblepanel-tab-background-color: var(--color-background);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--color-muted);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--color-background);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--color-muted);
+  --dv-tab-divider-color: var(--color-border);
+  --dv-activegroup-visiblepanel-tab-color: var(--color-foreground);
+  --dv-activegroup-hiddenpanel-tab-color: var(--color-muted-foreground);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--color-muted-foreground);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--color-muted-foreground);
+  --dv-separator-border: var(--color-border);
+  --dv-sash-color: transparent;
+  --dv-active-sash-color: var(--color-brand);
+  --dv-drag-over-background-color: color-mix(in oklch, var(--color-brand) 25%, transparent);
+  --dv-edge-dock-indicator-color: var(--color-brand);
+}
+
+/* The working tab carries an accent line, as in VS Code. */
+.pm-shell [data-active-tab] {
+  box-shadow: inset 0 2px 0 var(--color-brand);
+}
+
+/*
+ * The Chat's colours, after the Claude Code extension's (Work Item 237): Claude's warm orange for the
+ * composer and send button, blue in plan mode, and a blue for file links and the chosen answer.
+ */
+:root {
+  --chat-claude: oklch(0.66 0.14 42);
+  --chat-plan: oklch(0.6 0.15 250);
+  --chat-link: oklch(0.55 0.13 240);
+  --chat-choice: oklch(0.55 0.11 235);
+  --chat-mode: var(--chat-claude);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --chat-link: oklch(0.72 0.12 235);
+  }
+}
+
+/* The composer and the approval card that takes its place: a border in the mode's colour, full when focused. */
+.pm-composer {
+  border-color: color-mix(in srgb, var(--chat-mode) 50%, transparent);
+}
+.pm-composer:focus-within {
+  border-color: var(--chat-mode);
+}
+.pm-composer[data-mode='plan'] {
+  --chat-mode: var(--chat-plan);
+}
+
+/* Claude's Markdown replies in a Chat. Tailwind resets headings, lists and code, so give them back a little shape. */
+.pm-markdown > * + * {
+  margin-top: 0.5rem;
+}
+.pm-markdown :is(h1, h2, h3) {
+  font-weight: 600;
+}
+.pm-markdown :is(ul, ol) {
+  padding-left: 1.25rem;
+  list-style: disc;
+}
+.pm-markdown ol {
+  list-style: decimal;
+}
+.pm-markdown a {
+  color: var(--color-accent);
+  text-decoration: underline;
+}
+.pm-markdown :not(pre) > code {
+  background: var(--color-muted);
+  border-radius: 3px;
+  padding: 0 0.25em;
+  font-family: var(--font-mono);
+}
+.pm-markdown pre {
+  background: var(--color-muted);
+  border-radius: 4px;
+  padding: 0.5rem;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+}
+/* A wide table scrolls sideways rather than squeezing the Chat. */
+.pm-markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.pm-markdown :is(th, td) {
+  border: 1px solid var(--color-border);
+  padding: 0.25rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+}
+.pm-markdown th {
+  background: var(--color-muted);
+  font-weight: 600;
+}
+.pm-markdown :is(th, td)[align='center'] {
+  text-align: center;
+}
+.pm-markdown :is(th, td)[align='right'] {
+  text-align: right;
+}
+.pm-markdown del {
+  color: var(--color-muted-foreground);
+}
+
+/* A Spreadsheet's grid in a hidden tab: IronCalc's cell outline sets its own visibility, so it would show through the tab in front. */
+.spreadsheet-grid[data-hidden] * {
+  visibility: hidden !important;
+}
+
+/* A canvas in a hidden tab: Excalidraw's footer (zoom, undo, redo) sets its own visibility, so it would show through the tab in front. */
+.canvas-editor[data-hidden] * {
+  visibility: hidden !important;
+}
+
+/*
+ * A Spreadsheet's grid keeps its keys, formula bar and sheet tabs, but not
+ * IronCalc's toolbar or its regional settings: the app's own controls stand in
+ * for them (Work Item 83), and a workbook is shown in English.
+ */
+.spreadsheet-grid .ic-toolbar-wrapper,
+.spreadsheet-grid .ic-sheet-tab-bar-regional-settings-button {
+  display: none !important;
+}
+.spreadsheet-grid .ic-workbook-container {
+  --toolbar-height: 0px;
+}
+/* A .csv holds one sheet: a sheet added to it would never be saved. */
+.spreadsheet-grid[data-one-sheet] button[aria-label='Add sheet'] {
+  display: none !important;
+}
+
+/* A Work Item's title while Read aloud is reading it (Work Item 148): the mark the editor puts on a sentence. */
+.pm-read-aloud-title h1 {
+  background: color-mix(in oklab, var(--brand-accent) 28%, transparent);
+  border-radius: 2px;
+}
+
+/* While the Sidebar's edge is dragged (Work Item 211): the resize arrow everywhere, no text selected on the way,
+   and no Browser Tab's page taking the pointer from it. */
+body.pm-resizing-sidebar {
+  cursor: col-resize;
+  user-select: none;
+}
+body.pm-resizing-sidebar webview {
+  pointer-events: none;
+}
+
+/*
+ * A Work Item open in a Tab, on the Board (#202, Work Item 248): an accent edge on the left of
+ * its card, box header or row, faint for every open one and full for the Work Item Tab used most
+ * recently. It is a background image, so it layers over selection's ring and tint, and over the
+ * done-in-Backlog row's amber edge, which it sits just inside of.
+ */
+[data-highlight] {
+  --pm-highlight: color-mix(in oklch, var(--color-brand) 45%, transparent);
+  --pm-highlight-width: 3px;
+}
+[data-highlight='strong'] {
+  --pm-highlight: var(--color-brand);
+  --pm-highlight-width: 5px;
+}
+li[data-highlight],
+div[data-highlight],
+tr[data-highlight] > td:first-child {
+  background-image: linear-gradient(var(--pm-highlight), var(--pm-highlight));
+  background-size: var(--pm-highlight-width) 100%;
+  background-position: left top;
+  background-repeat: no-repeat;
+}
+/* A Board Column the dragged Work Items can't all go to (`useBoardMoves`). */
+[data-column-header][data-unavailable] {
+  opacity: 0.4;
+}
+[data-column][data-unavailable] {
+  border-radius: 6px;
+  background: repeating-linear-gradient(135deg, var(--border) 0 1px, transparent 1px 8px);
+}
+tr[data-highlight][data-done-in-backlog] > td:first-child {
+  background-position: 2px top;
+}

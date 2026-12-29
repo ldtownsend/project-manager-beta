@@ -1,0 +1,55 @@
+{
+  "name": "@pm/chat-ui",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Copied once from T3 Code: its Base UI primitives and standalone chat components.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "./styles.css": "./src/styles.css",
+    "./i18n": "./src/i18n.ts",
+    "./utils": "./src/lib/utils.ts",
+    "./ui/dialog-styles": "./src/ui/dialog-styles.ts",
+    "./ui/portal-container": "./src/ui/portal-container.ts",
+    "./ui/sidebarState": "./src/ui/sidebarState.ts",
+    "./ui/toast.logic": "./src/ui/toast.logic.ts",
+    "./ui/toastHelpers": "./src/ui/toastHelpers.ts",
+    "./ui/*.test": null,
+    "./ui/*": "./src/ui/*.tsx",
+    "./chat/markdownFindContext": "./src/chat/markdownFindContext.ts",
+    "./chat/*": "./src/chat/*.tsx"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.9.0",
+    "class-variance-authority": "0.7.1",
+    "i18next": "26.7.2",
+    "lucide-react": "1.94.0",
+    "react-i18next": "17.1.13",
+    "tailwind-merge": "3.5.0"
+  },
+  "peerDependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@babel/core": "7.29.17",
+    "@rolldown/plugin-babel": "0.3.2",
+    "@tailwindcss/node": "4.3.5",
+    "@tailwindcss/oxide": "4.3.5",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "babel-plugin-react-compiler": "1.0.0",
+    "happy-dom": "21.0.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  }
+}

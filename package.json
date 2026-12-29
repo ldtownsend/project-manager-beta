@@ -1,0 +1,16 @@
+{
+  "name": "project-manager",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "setup": "pnpm install && pnpm --filter desktop exec install-electron --no",
+    "dev": "pnpm --filter desktop dev",
+    "build": "pnpm --filter desktop build",
+    "typecheck": "pnpm -r typecheck"
+  }
+}
