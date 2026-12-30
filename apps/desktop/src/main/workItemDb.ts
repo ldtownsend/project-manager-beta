@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import type { AdoFieldDefinition } from '../shared/ado'
 import { decodeAdoAngles } from '../shared/adoMarkdown.mjs'
 import { slugify, type CalendarLink, type Queue, type WorkItemType } from '../shared/workItems'
 
@@ -18,8 +19,13 @@ export const WORK_ITEMS_DB_FILE = 'work-items.db'
 /** Where a Work Item is kept: Azure DevOps (cached here) or only here. */
 export type WorkItemBackend = 'ado' | 'local'
 
-/** Which multiline fields hold HTML, as legacy ADO Work Items do; Markdown when absent. */
-export type BodyFormat = Partial<Record<'description' | 'acceptanceCriteria' | 'reproSteps', 'Markdown' | 'HTML'>>
+/**
+ * Which multiline fields hold HTML, as legacy ADO Work Items do; Markdown when
+ * absent. The bodies by name, and html Custom fields by reference name (ADO #698).
+ */
+export type BodyFormat = Partial<Record<'description' | 'acceptanceCriteria' | 'reproSteps', 'Markdown' | 'HTML'>> & {
+  [ref: string]: 'Markdown' | 'HTML' | undefined
+}
 
 /** A Local Work Item's uid: its Repo and ID. */
 export function localUid(repo: string, id: number): string {
@@ -75,6 +81,13 @@ export interface StoredWorkItem {
    * by `repo`: Workspaces sharing the database name the same Repo differently.
    */
   areaPath?: string
+  /**
+   * Its Custom fields (ADR 0016): every field Azure DevOps returned that the app
+   * doesn't model, by reference name, exactly as returned (identities as
+   * objects, dates as ISO strings). What may be shown is decided where they're
+   * shown. `{}` for a Local Work Item and a draft.
+   */
+  customFields: Record<string, unknown>
 }
 
 /**
@@ -124,15 +137,37 @@ export interface AdoProcessState {
 
 /**
  * An ADO project's process as the app needs it, per Work Item type: its
- * States, in order, and the reference names of the fields the type has, so
- * the sync can tell whether it has `Microsoft.VSTS.Scheduling.DueDate` and
- * `Microsoft.VSTS.Scheduling.CompletedWork` or must keep those in the sidecar.
+ * States, in order, and the definitions of the fields the type has (spec §4,
+ * ADR 0016). From those the sync tells whether it has
+ * `Microsoft.VSTS.Scheduling.DueDate` and `Microsoft.VSTS.Scheduling.CompletedWork`
+ * or must keep those in the sidecar, and the window how to show a Custom field.
  */
 export interface AdoProcess {
-  types: Partial<Record<WorkItemType, { remoteType?: string; states: AdoProcessState[]; fields: string[] } | null>>
+  types: Partial<Record<WorkItemType, { remoteType?: string; states: AdoProcessState[]; fields: AdoFieldDefinition[] } | null>>
 }
 
-const SCHEMA_VERSION = 7
+/**
+ * A process as cached, in today's shape. Before ADO #693 a type's `fields`
+ * were reference names only: each becomes a definition that says no more than
+ * that the type has it (`unknown` type). The next refresh, which opening a
+ * Repo's sync always does, replaces it.
+ */
+function cachedProcess(json: string): AdoProcess {
+  const process = JSON.parse(json) as { types: Record<string, { fields?: (AdoFieldDefinition | string)[] } | null> }
+  for (const info of Object.values(process.types)) {
+    if (!info) continue
+    info.fields = (info.fields ?? []).map(field => {
+      if (typeof field !== 'string') return field
+      return {
+        referenceName: field, name: field, type: 'unknown', readOnly: false, isIdentity: false, isPicklist: false,
+        picklistId: null, alwaysRequired: false, defaultValue: null, allowedValues: [], suggested: false,
+      }
+    })
+  }
+  return process as unknown as AdoProcess
+}
+
+const SCHEMA_VERSION = 8
 
 /** A multiline field, as a queued patch names it, and its column. */
 const BODY_COLUMNS = [['description', 'description'], ['acceptanceCriteria', 'acceptance_criteria'], ['reproSteps', 'repro_steps']] as const
@@ -252,6 +287,8 @@ const MIGRATIONS: (string | ((db: DatabaseSync) => void))[] = [
     PRIMARY KEY (uid, slug)
   );`,
   decodeLegacyAngles,
+  // ADR 0016. No backfill: a pull rewrites every row, so the first sync after this fills it.
+  "ALTER TABLE work_items ADD COLUMN custom_fields_json TEXT NOT NULL DEFAULT '{}'",
 ]
 
 export interface WorkItemDbOptions {
@@ -281,6 +318,7 @@ function rowToItem(row: Row): StoredWorkItem {
     acceptanceCriteria: row.acceptance_criteria as string,
     reproSteps: row.repro_steps as string,
     bodyFormat: JSON.parse(row.body_format_json as string) as BodyFormat,
+    customFields: JSON.parse(row.custom_fields_json as string) as Record<string, unknown>,
     deleted: row.deleted === 1,
   }
   if (row.filtered === 1) item.filtered = true
@@ -373,16 +411,16 @@ export function openWorkItemDb(file: string, options: WorkItemDbOptions = {}) {
 
   const putItem = db.prepare(`
     INSERT INTO work_items (uid, repo, backend, remote_id, rev, type, title, state, done, parent_uid, priority, story_points,
-      tags_json, due, time_spent_minutes, created_at, updated_at, description, acceptance_criteria, repro_steps, body_format_json, deleted, filtered, area_path)
+      tags_json, due, time_spent_minutes, created_at, updated_at, description, acceptance_criteria, repro_steps, body_format_json, deleted, filtered, area_path, custom_fields_json)
     VALUES (:uid, :repo, :backend, :remote_id, :rev, :type, :title, :state, :done, :parent_uid, :priority, :story_points,
-      :tags_json, :due, :time_spent_minutes, :created_at, :updated_at, :description, :acceptance_criteria, :repro_steps, :body_format_json, :deleted, :filtered, :area_path)
+      :tags_json, :due, :time_spent_minutes, :created_at, :updated_at, :description, :acceptance_criteria, :repro_steps, :body_format_json, :deleted, :filtered, :area_path, :custom_fields_json)
     ON CONFLICT (uid) DO UPDATE SET repo = excluded.repo, backend = excluded.backend, remote_id = excluded.remote_id, rev = excluded.rev,
       type = excluded.type, title = excluded.title, state = excluded.state, done = excluded.done, parent_uid = excluded.parent_uid,
       priority = excluded.priority, story_points = excluded.story_points, tags_json = excluded.tags_json, due = excluded.due,
       time_spent_minutes = excluded.time_spent_minutes, created_at = excluded.created_at, updated_at = excluded.updated_at,
       description = excluded.description, acceptance_criteria = excluded.acceptance_criteria, repro_steps = excluded.repro_steps,
       body_format_json = excluded.body_format_json, deleted = excluded.deleted, filtered = excluded.filtered,
-      area_path = excluded.area_path`)
+      area_path = excluded.area_path, custom_fields_json = excluded.custom_fields_json`)
   const getItem = db.prepare('SELECT * FROM work_items WHERE uid = ?')
   const childrenOf = db.prepare('SELECT * FROM work_items WHERE parent_uid = ? AND deleted = 0 AND filtered = 0 ORDER BY remote_id')
   const listAll = db.prepare('SELECT * FROM work_items WHERE (:repo IS NULL OR repo = :repo) AND (:prefix IS NULL OR substr(uid, 1, length(:prefix)) = :prefix) AND (:deleted = 1 OR deleted = 0) AND (:filtered = 1 OR filtered = 0) ORDER BY repo, remote_id')
@@ -439,6 +477,7 @@ export function openWorkItemDb(file: string, options: WorkItemDbOptions = {}) {
         filtered: item.filtered ? 1 : 0,
         deleted: item.deleted ? 1 : 0,
         area_path: item.areaPath ?? null,
+        custom_fields_json: JSON.stringify(item.customFields ?? {}),
       })
       addSlug.run(item.uid, slugify(item.title))
     },
@@ -537,7 +576,7 @@ export function openWorkItemDb(file: string, options: WorkItemDbOptions = {}) {
     /** The cached process of an ADO project, and when it was fetched; undefined when it hasn't been. */
     get(org: string, project: string): { process: AdoProcess; fetchedAt: string } | undefined {
       const row = getProcess.get(org, project) as Row | undefined
-      return row ? { process: JSON.parse(row.process_json as string) as AdoProcess, fetchedAt: row.fetched_at as string } : undefined
+      return row ? { process: cachedProcess(row.process_json as string), fetchedAt: row.fetched_at as string } : undefined
     },
     /** Keeps a project's process as just fetched, replacing what was cached. */
     set(org: string, project: string, process: AdoProcess) {

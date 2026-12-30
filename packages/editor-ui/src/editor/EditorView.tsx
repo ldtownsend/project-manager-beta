@@ -133,8 +133,13 @@ export type EditorViewProps = {
 	 * like an edit, so the app can change only the lines it means to.
 	 */
 	fields?: {
-		keys: readonly string[];
-		render: (properties: FileProperty[], edit: EditFrontMatter) => ReactNode;
+		/** The keys `render` edits, or which keys it edits (an app's dotted Custom field keys, say). */
+		keys: readonly string[] | ((key: string) => boolean);
+		render: (
+			properties: FileProperty[],
+			edit: EditFrontMatter,
+			body: EditorBody,
+		) => ReactNode;
 	};
 	/**
 	 * Not in Hubble: what the right-click menu (Work Item 217) needs from the
@@ -147,6 +152,31 @@ export type SetProperties = (update: (properties: FileProperty[]) => FilePropert
 
 /** Rewrites the front matter's YAML, without its `---` fences. */
 export type EditFrontMatter = (update: (frontMatter: string) => string) => void;
+
+/**
+ * Not in Hubble: what the app's fields see of the body, and may add to (an app's
+ * long-text sections, say): its `##` headings as they are, outside code.
+ */
+export type EditorBody = {
+	headings: readonly string[];
+	/** Adds a `## heading` at the end of the body, with the caret on the empty line under it. */
+	addSection: (heading: string) => void;
+};
+
+/** The text of a Markdown body's `##` headings, outside code fences. */
+export function levelTwoHeadings(markdown: string): string[] {
+	const headings: string[] = [];
+	let fence: string | null = null;
+	for (const line of markdown.split(/\r?\n/)) {
+		const fenceMatch = /^\s*(```|~~~)/.exec(line);
+		if (fenceMatch)
+			fence =
+				fence === null ? fenceMatch[1]! : fence === fenceMatch[1] ? null : fence;
+		const heading = fence === null ? /^##\s+(.+?)\s*#*\s*$/.exec(line) : null;
+		if (heading) headings.push(heading[1]!);
+	}
+	return headings;
+}
 
 export function EditorView({
 	path,
@@ -197,6 +227,16 @@ export function EditorView({
 		frontMatterStateFromMarkdown(initialMarkdown),
 	);
 	const frontMatterStateRef = useRef(frontMatterState);
+	// Not in Hubble: the body's headings, for the app's fields (`EditorBody`); a new array only when they change.
+	const [bodyHeadings, setBodyHeadings] = useState(() =>
+		levelTwoHeadings(initialFrontMatter.body),
+	);
+	const showBodyHeadings = (body: string) => {
+		const next = levelTwoHeadings(body);
+		setBodyHeadings((current) =>
+			current.join("\n") === next.join("\n") ? current : next,
+		);
+	};
 	const editorRef = useRef<Editor | null>(null);
 	const [autoAttach] = useState(createAutoAttachResource);
 	const latestReveal = useRef<EditorAttachment | undefined>(undefined);
@@ -300,6 +340,7 @@ export function EditorView({
 						? metadata.raw
 						: partsRef.current.frontMatter;
 					partsRef.current = { body, frontMatter };
+					showBodyHeadings(body);
 					const properties = metadata.properties;
 					if (metadataChanged) {
 						frontMatterStateRef.current = properties;
@@ -311,6 +352,7 @@ export function EditorView({
 					const parsed = parseMarkdownFrontMatter(markdown);
 					const frontMatter = parsed.type === "none" ? "" : parsed.raw;
 					partsRef.current = { body: parsed.body, frontMatter };
+					showBodyHeadings(parsed.body);
 					const currentBody = tiptapDocToMarkdown(
 						editor.getJSON() as JSONContent,
 					);
@@ -384,6 +426,20 @@ export function EditorView({
 		);
 		if (nextState.type === "invalid") return;
 		commitFrontMatter(nextState, frontMatter);
+	};
+	const body: EditorBody = {
+		headings: bodyHeadings,
+		addSection: (text) => {
+			if (!editor || !editable) return;
+			editor
+				.chain()
+				.insertContentAt(editor.state.doc.content.size, [
+					{ type: "heading", attrs: { level: 2 }, content: [{ type: "text", text }] },
+					{ type: "paragraph" },
+				])
+				.focus("end")
+				.run();
+		},
 	};
 	const setEditorViewport = (node: HTMLDivElement | null) => {
 		if (!node) return;
@@ -496,7 +552,7 @@ export function EditorView({
 								hiddenKeys={fields?.keys}
 							>
 								{fields && frontMatterState.type !== "invalid"
-									? fields.render(frontMatterState.properties, editFrontMatter)
+									? fields.render(frontMatterState.properties, editFrontMatter, body)
 									: null}
 							</FilePropertiesPanel>
 						</PropertiesDisclosure>
@@ -522,7 +578,7 @@ export function EditorView({
 							hiddenKeys={fields?.keys}
 						>
 							{fields && frontMatterState.type !== "invalid"
-								? fields.render(frontMatterState.properties, editFrontMatter)
+								? fields.render(frontMatterState.properties, editFrontMatter, body)
 								: null}
 						</FilePropertiesPanel>
 					))}

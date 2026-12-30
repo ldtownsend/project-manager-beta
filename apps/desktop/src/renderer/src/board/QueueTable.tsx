@@ -1,6 +1,17 @@
 import { useState, type ReactNode } from 'react'
 import type { QueueRankMove } from '../../../shared/boardMoves'
-import { NO_TABLE_FILTER, type OutlinePlace, type RowMovePlan, type TableFilter, type TableRow } from '../../../shared/queueTable'
+import type { BoardSettingsByRepo } from '../../../shared/boardSettings'
+import { customFieldTooltip } from '../../../shared/customFieldValues'
+import {
+  customFieldCell,
+  customFieldColumns,
+  NO_TABLE_FILTER,
+  type OutlinePlace,
+  type RowMovePlan,
+  type TableFilter,
+  type TableRow,
+} from '../../../shared/queueTable'
+import type { StateSources } from '../../../shared/workItems'
 import { SelectAllBox, SelectBox, SelectionBar, SelectionProvider, useSelection, useSelectionOf, type SelectionAction } from '../selection/selection'
 import type { OpenWorkItem } from './BoardTab'
 import { useHighlight } from './highlight'
@@ -9,6 +20,8 @@ import { useRowMoves } from './useRowMoves'
 
 /** One of a table's own columns, between the fixed ones (checkbox, stage slot, Type, ID, Title) and the row's actions. */
 export interface TableColumn {
+  /** Tells columns apart, when the header may not (a Custom field's display name); the header by default. */
+  key?: string
   header: string
   className?: string
   cell: (row: TableRow) => ReactNode
@@ -150,7 +163,7 @@ export function QueueTable({
                 <th className="w-28 font-medium">ID</th>
                 <th className="font-medium">Title</th>
                 {columns.map((column) => (
-                  <th key={column.header} className={`font-medium ${column.className ?? ''}`}>
+                  <th key={column.key ?? column.header} className={`font-medium ${column.className ?? ''}`}>
                     {column.header}
                   </th>
                 ))}
@@ -254,7 +267,7 @@ function Row({
         )}
       </td>
       {columns.map((column) => (
-        <td key={column.header} className={`pr-2 ${column.className ?? ''}`}>
+        <td key={column.key ?? column.header} className={`pr-2 ${column.className ?? ''}`}>
           {column.cell(row)}
         </td>
       ))}
@@ -399,4 +412,27 @@ export function ParentCell({ row }: { row: TableRow }) {
       )}
     </span>
   )
+}
+
+/**
+ * The chosen Custom fields of the Repos a table shows, as its columns (docs/specs/board-settings-custom-fields.md,
+ * section 8): each headed by its display name, its cells the value as the card shows it with no pill border, cut
+ * off with the card's tooltip, blank when empty. Display only, and never sorted by.
+ */
+export function customFieldTableColumns(repos: readonly string[], boards: BoardSettingsByRepo, sources: StateSources): TableColumn[] {
+  return customFieldColumns(repos, boards, sources).map((column) => ({
+    key: `custom:${column.referenceName}`,
+    header: column.name,
+    className: 'text-xs',
+    cell: (row) => {
+      const field = customFieldCell(row.item, column.referenceName, boards, sources)
+      return (
+        field && (
+          <span data-custom-field={field.referenceName} title={customFieldTooltip(field)} className="block max-w-48 truncate">
+            {field.text}
+          </span>
+        )
+      )
+    },
+  }))
 }

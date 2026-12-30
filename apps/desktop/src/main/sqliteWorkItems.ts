@@ -1,9 +1,12 @@
 import type { NewWorkItem, WorkItemFile, WorkItemSaveResult } from '../shared/api'
 import {
-  checkWorkItems, DEFAULT_QUEUE, frontMatterValue, idFromFileName, isDoneState, newWorkItemText, parseWorkItem, sectionsOf, setFields, slugify, stateBlock,
+  checkWorkItems, customSectionsOfText, DEFAULT_QUEUE, fieldDefinitionsFor, frontMatterValue, idFromFileName, isDoneState, newWorkItemText, parseWorkItem, sectionsOf, setFields, slugify, stateBlock,
   statesFor, workItemPath, workItemRepoOf, type CheckedWorkItem, type ValidWorkItem, type WorkItem, type WorkItemFields,
+  type WorkItemSections,
 } from '../shared/workItems'
-import { resolveRepoWorkItems, type WorkItemsSettings } from '../shared/workItemsBackend'
+import { customFieldChanges, longTextSections } from '../shared/tabCustomFields'
+import type { AdoFieldDefinition } from '../shared/ado'
+import { adoOrgUrl, resolveRepoWorkItems, type WorkItemsSettings } from '../shared/workItemsBackend'
 import { adoPrefix, adoUid, localUid, type StoredWorkItem, type WorkItemDb } from './workItemDb'
 import type { createWorkItemSync } from './workItemSync'
 import { realpath } from 'node:fs/promises'
@@ -11,6 +14,7 @@ import { locate } from './fileSystem'
 import { findRepos, readWorkspaceSettings } from './repos'
 import { highestLegacyId, readLegacyWorkItems } from './legacyWorkItems'
 import { readStateSources } from './stateSources'
+import { adoHtmlToMarkdown } from './adoHtml'
 import { adoScopes, ownsRow, type WorkItemEdit } from './adoWorkItems'
 
 type Sync = ReturnType<typeof createWorkItemSync>
@@ -21,8 +25,53 @@ interface Options {
   changed(change?: { uids?: string[]; paths?: string[] }): void
 }
 
-/** A Work Item's text, as its tab and the plugin's tools see it: without the sections it has nothing in. */
-export const editorText = (item: WorkItem) => newWorkItemText(item, item.sections, { emptySections: false })
+/**
+ * A Work Item's text, as its tab and the plugin's tools see it: without the
+ * sections it has nothing in, and a section Azure DevOps holds as HTML in
+ * Markdown, so the tab doesn't show its tags. Given its type's field
+ * definitions, an ADO Work Item's short Custom fields follow its built-in
+ * keys (ADO #697), and its long-text ones are sections after Acceptance
+ * Criteria, an html one held as HTML in Markdown too (ADO #698).
+ */
+export const editorText = (item: WorkItem, fieldDefinitions?: readonly AdoFieldDefinition[]) =>
+  newWorkItemText({ ...item, customFields: shownCustomFields(item) }, shownSections(item), { emptySections: false, fieldDefinitions })
+
+function shownSections({ sections, bodyFormat = {} }: WorkItem): WorkItemSections {
+  const shown = { ...sections }
+  for (const key of Object.keys(shown) as (keyof WorkItemSections)[]) {
+    if (bodyFormat[key] === 'HTML' && shown[key] !== undefined) shown[key] = adoHtmlToMarkdown(shown[key])
+  }
+  return shown
+}
+
+function shownCustomFields({ customFields, bodyFormat = {} }: WorkItem): WorkItem['customFields'] {
+  if (!customFields) return customFields
+  const shown = { ...customFields }
+  for (const [ref, value] of Object.entries(shown)) {
+    if (bodyFormat[ref] === 'HTML' && typeof value === 'string') shown[ref] = adoHtmlToMarkdown(value)
+  }
+  return shown
+}
+
+/**
+ * A Work Item as its Tab's text holds it, to compare a save with: its
+ * sections, and its long-text Custom fields, as Markdown read back from that
+ * text, so whitespace, CRLF or HTML in an untouched field isn't an edit.
+ */
+function asShown(item: WorkItem, fieldDefinitions: readonly AdoFieldDefinition[] | undefined): WorkItem {
+  const text = editorText(item, fieldDefinitions)
+  const longText = longTextSections(fieldDefinitions)
+  const shown: WorkItem = { ...item, bodyFormat: undefined, sections: sectionsOf(text, item.type, longText) }
+  if (!longText.length) return shown
+  const custom: Record<string, unknown> = { ...item.customFields }
+  for (const [ref, value] of Object.entries(customSectionsOfText(text, item.type, longText))) {
+    if (value) custom[ref] = value
+    else delete custom[ref]
+  }
+  if (Object.keys(custom).length) shown.customFields = custom
+  else delete shown.customFields
+  return shown
+}
 
 /**
  * A Local Repo's key, the `<repo>` of its uids (`local:<repo>:<id>`): its
@@ -47,7 +96,7 @@ export function putLocal(db: WorkItemDb, key: string, item: WorkItem, stamp: str
     parentUid: item.parent === undefined ? undefined : localUid(key, item.parent),
     priority: item.priority, storyPoints: item.storyPoints, due: item.due, timeSpentMinutes: item.timeSpent,
     createdAt: item.created ?? stamp, updatedAt: item.updated ?? stamp,
-    bodyFormat: {}, reproSteps: '', ...item.sections,
+    bodyFormat: {}, customFields: {}, reproSteps: '', ...item.sections,
   })
   const fileSlug = slugFromPath(item.path)
   if (fileSlug) db.recordSlug(uid, fileSlug)
@@ -96,6 +145,16 @@ function mergeWorkItem(base: WorkItem, tab: WorkItem, current: WorkItem): { stat
       return { status: 'conflict' }
     }
   }
+  // Custom fields one by one, by reference name (ADO #697).
+  const custom = { ...current.customFields }
+  for (const [ref, value] of Object.entries(customFieldChanges(base.customFields, tab.customFields) ?? {})) {
+    const held = current.customFields?.[ref] ?? null
+    if (!sameValue(held, base.customFields?.[ref] ?? null) && !sameValue(held, value)) return { status: 'conflict' }
+    if (value === null) delete custom[ref]
+    else custom[ref] = value
+  }
+  if (Object.keys(custom).length) merged.customFields = custom
+  else delete merged.customFields
   return { status: 'merged', item: merged }
 }
 
@@ -106,6 +165,9 @@ function difference(before: WorkItem, after: WorkItem): WorkItemEdit {
   for (const key of Object.keys(changes) as (keyof WorkItemEdit)[]) {
     if (JSON.stringify(previous[key]) === JSON.stringify(changes[key])) delete changes[key]
   }
+  // Only the Custom fields that changed, a cleared one as null (ADO #697).
+  const custom = customFieldChanges(before.customFields, after.customFields)
+  if (custom) changes.customFields = custom
   return changes
 }
 
@@ -167,7 +229,17 @@ export async function sqliteWorkItems(root: string, options: Options) {
       parent: parentOf(row)?.remoteId,
       queue: side.queue ?? DEFAULT_QUEUE, rank: side.rank, scheduled: side.scheduled, calendar: side.calendar,
       due: side.dueLocal ?? row.due, timeSpent: side.timeSpentLocal ?? row.timeSpentMinutes,
+      webUrl: row.backend === 'ado' ? adoWebUrl(repo, id) : undefined,
+      ...(row.backend === 'ado' && Object.keys(row.customFields).length > 0 ? { customFields: row.customFields } : {}),
     }
+  }
+  /** Where Azure DevOps shows the Work Item; none for a draft, which it doesn't have yet. */
+  function adoWebUrl(repo: string, id: number) {
+    const target = config(repo)
+    const org = target.backend === 'ado' && id > 0 ? adoOrgUrl(target.org) : null
+    return org && target.backend === 'ado' && target.project
+      ? `${org}/${encodeURIComponent(target.project)}/_workitems/edit/${id}`
+      : undefined
   }
   function rowsOf(repo: string, includeFiltered = false) {
     const target = config(repo)
@@ -209,9 +281,13 @@ export async function sqliteWorkItems(root: string, options: Options) {
     if (repo === null || id === null || !repos.includes(repo)) throw new Error(`${path} is not a Work Item`)
     return get(repo, id)
   }
+  /** A Work Item's text with its short Custom fields, as its tab edits it. */
+  function textOf(item: WorkItem) {
+    return editorText(item, fieldDefinitionsFor(states, item.repo, item.type))
+  }
   function open(path: string): WorkItemFile {
     const item = at(path)
-    return item ? { status: 'ok', item, text: editorText(item) } : { status: 'missing' }
+    return item ? { status: 'ok', item, text: textOf(item) } : { status: 'missing' }
   }
   /**
    * The Work Items a Parent can be among: the Repo's that aren't deleted,
@@ -228,7 +304,8 @@ export async function sqliteWorkItems(root: string, options: Options) {
   function validate(path: string, text: string, before?: WorkItem): CheckedWorkItem {
     const repo = workItemRepoOf(path)!
     const related = parentCandidates(repo).filter(i => i.id !== before?.id).map(item => ({ path: item.path, text: editorText(item) }))
-    const result = checkWorkItems([{ path, text }, ...related], states)[0]!
+    // Its dotted keys are checked against the Custom field values stored now.
+    const result = checkWorkItems([{ path, text, customFields: before?.customFields }, ...related], states)[0]!
     if (result.status === 'invalid') return result
     const { item } = result
     const blocked = stateBlock(states, repo, item.type)
@@ -293,8 +370,10 @@ export async function sqliteWorkItems(root: string, options: Options) {
     }
     if (idFromFileName(path) !== before.id) text = setFields(text, { id: before.id })
     // Diff against the editor's round-tripped sections so whitespace or CRLF in an untouched HTML body isn't treated as an edit.
-    const shown: WorkItem = { ...before, sections: sectionsOf(editorText(before), before.type) }
+    // Its sections are now Markdown, so none is converted again; its long-text Custom fields likewise (ADO #698).
+    const shown = asShown(before, fieldDefinitionsFor(states, before.repo, before.type))
     let after: WorkItem
+    let warnings: string[] | undefined
     if (saveOptions?.base !== undefined) {
       let baseText: string
       try {
@@ -302,29 +381,31 @@ export async function sqliteWorkItems(root: string, options: Options) {
       } catch {
         return { status: 'conflict' }
       }
-      const parsedTab = parseWorkItem({ path: before.path, text }, states)
+      const parsedTab = parseWorkItem({ path: before.path, text, customFields: shown.customFields }, states)
       if (parsedTab.status === 'invalid') return { status: 'rejected', problems: parsedTab.problems }
       if (before.type !== parsedTab.item.type) return { status: 'rejected', problems: ['A Work Item’s type cannot be changed.'] }
-      const parsedBase = parseWorkItem({ path: before.path, text: baseText }, states)
+      const parsedBase = parseWorkItem({ path: before.path, text: baseText, customFields: shown.customFields }, states, { lenientCustomFields: true })
       if (parsedBase.status === 'invalid') return { status: 'conflict' }
+      warnings = parsedTab.warnings
       const merged = mergeWorkItem(parsedBase.item, parsedTab.item, shown)
       if (merged.status === 'conflict') return { status: 'conflict' }
-      const validated = validate(before.path, editorText(merged.item), before)
+      const validated = validate(before.path, textOf(merged.item), shown)
       if (validated.status === 'invalid') return { status: 'rejected', problems: validated.problems }
       after = validated.item
     } else {
-      const result = validate(before.path, text, before)
+      const result = validate(before.path, text, shown)
       if (result.status === 'invalid') return { status: 'rejected', problems: result.problems }
       after = result.item
+      warnings = result.warnings
       if (before.type !== after.type) return { status: 'rejected', problems: ['A Work Item’s type cannot be changed.'] }
     }
     if (Object.keys(difference(shown, after)).length || shown.parent !== after.parent) write(shown, after)
-    return { status: 'saved', path: workItemPath(after.id, after.title, after.repo) }
+    return { status: 'saved', path: workItemPath(after.id, after.title, after.repo), ...(warnings?.length ? { warnings } : {}) }
   }
   function patch(path: string, fields: Partial<WorkItemFields>): WorkItemSaveResult {
     const item = at(path)
     if (!item) return { status: 'missing' }
-    const result = validate(item.path, setFields(editorText(item), fields), item)
+    const result = validate(item.path, setFields(textOf(item), fields), asShown(item, fieldDefinitionsFor(states, item.repo, item.type)))
     if (result.status === 'invalid') return { status: 'rejected', problems: result.problems }
     const after: WorkItem = { ...item, ...fields }
     if (Object.keys(difference(item, after)).length || item.parent !== after.parent) write(item, after)

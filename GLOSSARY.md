@@ -104,6 +104,10 @@ _Avoid_: Planned, Start date
 The time worked on a **Work Item**, in whole minutes, stored as `timeSpent`. Stopping a timer started on the Work Item from the **Calendar** adds to it; it can also be set in the Work Item's **Tab**.
 _Avoid_: Logged time, Completed work, Hours
 
+**Custom field**:
+A field on an Azure DevOps **Work Item**'s type that the app has no built-in place for: one the project's process adds (such as `Custom.Risk`), or a standard Azure DevOps field the app does not model. Shown and edited in the Work Item's **Tab**, and on the **Board** where the **Workspace** chooses it.
+_Avoid_: Extra field, Property, Attribute
+
 **Calendar**:
 A **Tab** showing **Work Items** by their **Due date** and **Scheduled** day, and **Events** from **Calendar accounts**, in a month, week or agenda view, with the overdue Work Items called out.
 _Avoid_: Schedule, Planner, Agenda (the view, not the Tab)
@@ -125,7 +129,7 @@ The event on the user's Google or Outlook calendar that Claude put a **Work Item
 _Avoid_: Synced event, Booking
 
 **Column**:
-One vertical section of the Active **Board**, holding the **Work Items** in one **State**.
+One vertical section of the Active **Board**, holding the **Work Items** in one **State**. Each **Repo** chooses which States get a Column (its chosen Columns, every State when it hasn't chosen); any other State shows as a Column only while it holds a Work Item the Board shows.
 _Avoid_: Lane, Swimlane, Stage
 
 ### The window

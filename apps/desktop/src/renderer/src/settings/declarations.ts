@@ -1,4 +1,4 @@
-import type { SettingsSectionId } from './sections'
+import type { SettingsPageKind } from './sections'
 
 /**
  * The app's settings, declared once each (Work Item 158): an id, the section
@@ -11,9 +11,12 @@ import type { SettingsSectionId } from './sections'
  */
 export interface SettingDeclaration {
   id: SettingId
-  section: SettingsSectionId
+  /** Its section, or `board` for one on every Repo's Board page. */
+  section: SettingsPageKind
   title: string
   description: string | ((platform: { isMac: boolean }) => string)
+  /** A Board page setting shown only on an Azure DevOps Repo's page. */
+  adoOnly?: true
 }
 
 export type SettingId =
@@ -32,6 +35,8 @@ export type SettingId =
   | 'adoDefaults'
   | 'repoWorkItems'
   | 'states'
+  | 'boardColumns'
+  | 'boardFields'
 
 export const SETTINGS: readonly SettingDeclaration[] = [
   {
@@ -129,10 +134,25 @@ export const SETTINGS: readonly SettingDeclaration[] = [
     description:
       "The States a Work Item can be in, in the order the Active Board's Columns show them. A done State counts as finished: it is never overdue, and counts as done for its Parent. Kept in the Workspace's .project-manager.json.",
   },
+  {
+    id: 'boardColumns',
+    section: 'board',
+    title: 'Columns',
+    description:
+      "The States that get a Column on the Active Board for this Repo. Any other State shows as a Column only while it holds a Work Item the Board shows. Kept in the Workspace's .project-manager.json.",
+  },
+  {
+    id: 'boardFields',
+    section: 'board',
+    title: 'Fields',
+    description:
+      "The Custom fields of this Repo's Azure DevOps process that its Board cards and Work Item tables show, in this order. Kept in the Workspace's .project-manager.json.",
+    adoOnly: true,
+  },
 ]
 
 /** The settings of `section`, in the order the page shows them. */
-export function settingsIn(section: SettingsSectionId): SettingDeclaration[] {
+export function settingsIn(section: SettingsPageKind): SettingDeclaration[] {
   return SETTINGS.filter((setting) => setting.section === section)
 }
 
@@ -140,3 +160,6 @@ export function settingsIn(section: SettingsSectionId): SettingDeclaration[] {
 export function settingDescription(setting: SettingDeclaration, platform: { isMac: boolean }): string {
   return typeof setting.description === 'string' ? setting.description : setting.description(platform)
 }
+
+/** Whether a Board page shows the setting: one marked `adoOnly` only for an Azure DevOps Repo. */
+export const shownOnBoardPage = (setting: SettingDeclaration, adoRepo: boolean): boolean => !setting.adoOnly || adoRepo

@@ -1,5 +1,5 @@
-import { settingDescription, type SettingDeclaration, type SettingId } from './declarations'
-import type { SettingsSectionId } from './sections'
+import { settingDescription, settingsIn, shownOnBoardPage, type SettingDeclaration, type SettingId } from './declarations'
+import { boardSectionRepo, pageKind, type SettingsSectionId } from './sections'
 
 /**
  * The Settings search box (Work Item 159): which settings a query matches, by
@@ -20,13 +20,17 @@ export function matchingSettings(query: string, settings: readonly SettingDeclar
   return new Set(matched.map((setting) => setting.id))
 }
 
-/** The sections holding a matched setting, in declaration order. */
-export function sectionsWithMatches(matches: Set<SettingId>, settings: readonly SettingDeclaration[]): Set<SettingsSectionId> {
-  return new Set(settings.filter((setting) => matches.has(setting.id)).map((setting) => setting.section))
+/**
+ * The settings a section's page shows: those `matches` holds, in declaration
+ * order, and on a Board page only those for its Repo's backend (`adoOnly`,
+ * ADO #700). A section with none is left out of the tree.
+ */
+export function pageSettings(id: SettingsSectionId, matches: Set<SettingId>, adoRepo: (repo: string) => boolean): SettingDeclaration[] {
+  const repo = boardSectionRepo(id)
+  return settingsIn(pageKind(id)).filter((setting) => matches.has(setting.id) && (repo === null || shownOnBoardPage(setting, adoRepo(repo))))
 }
 
-/** The section to show: the current one if it has a match, else the first that does, else none. */
-export function sectionToShow(current: SettingsSectionId, sections: Set<SettingsSectionId>, order: readonly { id: SettingsSectionId }[]): SettingsSectionId | undefined {
-  if (sections.has(current)) return current
-  return order.find((section) => sections.has(section.id))?.id
+/** The section to show: the current one if it is listed (has a match), else the first listed, else none. */
+export function sectionToShow(current: SettingsSectionId, listed: readonly { id: SettingsSectionId }[]): SettingsSectionId | undefined {
+  return (listed.find((section) => section.id === current) ?? listed[0])?.id
 }

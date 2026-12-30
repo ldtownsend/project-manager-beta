@@ -1,5 +1,6 @@
 // Where each Repo's States come from (ADR 0009), read from the Workspace's
-// `.project-manager.json` and the database's cached Azure DevOps processes.
+// `.project-manager.json` and the database's cached Azure DevOps processes,
+// with each ADO type's field definitions beside its States (ADR 0016).
 
 import { stateSources, type RepoStates, type StateSources, type WorkspaceStates } from '../shared/workItems'
 import { resolveRepoWorkItems, type WorkItemsSettings } from '../shared/workItemsBackend'
@@ -30,7 +31,11 @@ export async function readStateSources(
     const config = resolveRepoWorkItems(backends, repo)
     if (config.backend !== 'ado') continue
     const types = (cache.db?.isOpen() && cache.db.processCache.get(config.org, config.project)?.process.types) || {}
-    repos[repo] = { backend: 'ado', process: Object.fromEntries(Object.entries(types).map(([type, info]) => [type, info?.states ?? null])) }
+    repos[repo] = {
+      backend: 'ado',
+      process: Object.fromEntries(Object.entries(types).map(([type, info]) => [type, info?.states ?? null])),
+      fields: Object.fromEntries(Object.entries(types).flatMap(([type, info]) => (info ? [[type, info.fields]] : []))),
+    }
   }
   return stateSources((settings?.states ?? (await readWorkItemStates(root))).states, repos)
 }

@@ -71,6 +71,32 @@ In PowerShell, write each file with `Set-Content -Encoding utf8` (Windows PowerS
   `&lt;` and `&gt;`. That is how it stores them. If you write a field you read back into a
   file, turn each back into its character first, once.
 
+### Custom fields
+
+A Custom field is a field on the Work Item's type that the app has no place of its own
+for, such as `Custom.Risk`. Always name one by its reference name, never its display name.
+To list a type's fields and their reference names (a space in the project or type is `%20`, as in `User%20Story`):
+
+```sh
+az rest --method get --url "ORG/PROJECT/_apis/wit/workitemtypes/User%20Story/fields?api-version=7.1" --resource 499b84ac-1321-427f-aa17-267ca6975798 --headers X-VSS-ForceMsaPassThrough=true --query "value[].{ref:referenceName, name:name}" -o table
+```
+
+Set a short one (text, number, true/false, a picklist value or a date) with `az boards`,
+and read it back with `az boards work-item show`:
+
+```sh
+az boards work-item update --id 42 --fields "Custom.Risk=High" "Custom.Onshore=true" --org "ORG"
+```
+
+A long one (plain or rich text) goes in a UTF-8 Markdown file, as for the Description,
+with `--field-file REF=FILE`, which `create` and `update` both take, once per field:
+
+```sh
+ELECTRON_RUN_AS_NODE=1 "${PROJECT_MANAGER_NODE:-node}" "${CLAUDE_PLUGIN_ROOT}/dist/ado-work-item.mjs" update --id 42 --field-file Custom.Notes=notes.md
+```
+
+The app picks the change up on its next sync, like any other.
+
 ## The tools, for a Local Repo
 
 Each takes `repo`: a Repo's name in the Workspace, or `""` for the home repo. Left out,

@@ -1,11 +1,12 @@
+import type { BoardSettingsByRepo } from '../../../shared/boardSettings'
 import { archiveMonth, archiveRows, parseStamp, tableRepos } from '../../../shared/queueTable'
-import type { CheckedWorkItem, Queue, WorkItem } from '../../../shared/workItems'
+import type { CheckedWorkItem, Queue, StateSources, WorkItem } from '../../../shared/workItems'
 import type { SelectionAction } from '../selection/selection'
 import { announceChanges } from '../workspaceChanges'
 import type { OpenWorkItem } from './BoardTab'
 import { Tags } from './markers'
 import { FilterBar } from './FilterBar'
-import { ParentCell, QueueTable, rowId, useTableFilter, type TableColumn, type TableSection } from './QueueTable'
+import { customFieldTableColumns, ParentCell, QueueTable, rowId, useTableFilter, type TableColumn, type TableSection } from './QueueTable'
 
 /** Moves Work Items out of the Archive, keeping their State, telling open tabs and the views what was written. */
 async function restore(paths: string[], queue: Queue): Promise<void> {
@@ -27,11 +28,14 @@ function monthSection(updated: string | undefined): TableSection {
  * archived before it was done shows its State as it is. Restore on a row
  * sends it to the Backlog; a selection restores to the Backlog or to
  * Active, where each keeps its State and so lands in that State's Column.
+ * The Repos' chosen Custom fields are columns after Tags.
  */
 export function ArchiveTable({
   checked,
   repo,
   onRepo,
+  states,
+  boards,
   nameOf,
   onOpen,
 }: {
@@ -39,6 +43,9 @@ export function ArchiveTable({
   /** The Board tab's one Repo (#202), shared with its other views; null for All Repos. */
   repo: string | null
   onRepo: (repo: string | null) => void
+  states: StateSources
+  /** Each Repo's Board settings, whose chosen Custom fields are columns (spec section 8). */
+  boards: BoardSettingsByRepo
   nameOf: (repo: string) => string
   onOpen: OpenWorkItem
 }) {
@@ -50,6 +57,7 @@ export function ArchiveTable({
     { header: 'Parent', className: 'max-w-56 text-xs text-muted-foreground', cell: (row) => <ParentCell row={row} /> },
     { header: 'State', className: 'w-36', cell: (row) => <StateCell item={row.item} /> },
     { header: 'Tags', cell: (row) => <Tags tags={row.item.tags} /> },
+    ...customFieldTableColumns(filter.repo !== null ? [filter.repo] : repos, boards, states),
     { header: 'Updated', className: 'w-24 text-xs text-muted-foreground whitespace-nowrap', cell: (row) => <UpdatedCell updated={row.item.updated} /> },
   ]
 

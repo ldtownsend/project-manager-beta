@@ -7,11 +7,14 @@
 //
 //   create --type <type> --title <title> [--parent <id>]
 //          [--description-file <file>] [--ac-file <file>] [--repro-file <file>]
+//          [--field-file <ref>=<file>]...
 //   update --id <id> [--title <title>] [--parent <id>]
 //          [--description-file <file> | --append-description-file <file>]
-//          [--ac-file <file>] [--repro-file <file>]
+//          [--ac-file <file>] [--repro-file <file>] [--field-file <ref>=<file>]...
 //
 // Each file replaces its field; `--append-description-file` adds to the Description.
+// `--field-file` writes any long field by its reference name, such as a Custom
+// field (`Custom.Notes=notes.md`), and can be given more than once.
 
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -32,12 +35,29 @@ const FILE_FIELDS = {
 }
 
 const usageOf = (name, extra) => `Usage:
-  node ${name} create --type <type> --title <title> [--parent <id>] [--description-file <file>] [--ac-file <file>] [--repro-file <file>]
-  node ${name} update --id <id> [--title <title>] [--parent <id>] [--description-file <file> | --append-description-file <file>] [--ac-file <file>] [--repro-file <file>]
+  node ${name} create --type <type> --title <title> [--parent <id>] [--description-file <file>] [--ac-file <file>] [--repro-file <file>] [--field-file <ref>=<file>]...
+  node ${name} update --id <id> [--title <title>] [--parent <id>] [--description-file <file> | --append-description-file <file>] [--ac-file <file>] [--repro-file <file>] [--field-file <ref>=<file>]...
+Each file is written as Markdown. --field-file writes the field with that reference name, such as Custom.Notes=notes.md, and can be repeated.
 ${extra}`.trimEnd()
 
 const text = { type: 'string' }
-const SHARED = { org: text, project: text, title: text, parent: text, 'description-file': text, 'ac-file': text, 'repro-file': text }
+const SHARED = {
+  org: text, project: text, title: text, parent: text, 'description-file': text, 'ac-file': text, 'repro-file': text,
+  'field-file': { type: 'string', multiple: true },
+}
+
+/** A field's reference name, such as `Custom.Notes` or `Microsoft.VSTS.Common.AcceptanceCriteria`: parts joined by dots. */
+const REFERENCE_NAME = /^[A-Za-z_][\w-]*(\.[A-Za-z_][\w-]*)+$/
+
+/** A `--field-file <ref>=<file>` value as its field and file, split at the first `=`. */
+function fieldFile(value, usage) {
+  const at = value.indexOf('=')
+  const [ref, file] = at < 0 ? [value, ''] : [value.slice(0, at), value.slice(at + 1)]
+  if (!REFERENCE_NAME.test(ref) || !file) {
+    throw new Error(`--field-file takes a field's reference name and a file, such as Custom.Notes=notes.md, not ${JSON.stringify(value)}.\n${usage}`)
+  }
+  return { ref, file }
+}
 const OPTIONS = {
   create: { ...SHARED, type: text, area: text },
   update: { ...SHARED, id: text, 'append-description-file': text },
@@ -172,6 +192,17 @@ export async function main(argv, { scope, name, usage: more = '', flags = [], az
     if (!values[flag]) continue
     fields[field] = bodyOf(values[flag])
     markdown.push(field)
+  }
+  const given = (ref) => Object.keys(fields).find((name) => name.toLowerCase() === ref.toLowerCase())
+  const fieldFiles = (values['field-file'] ?? []).map((value) => fieldFile(value, usage))
+  for (const { ref } of fieldFiles) {
+    const twice = given(ref) ?? (values['append-description-file'] && ref.toLowerCase() === DESCRIPTION.toLowerCase() ? DESCRIPTION : undefined)
+    if (twice) throw new Error(`${twice} is given twice.`)
+    fields[ref] = null
+  }
+  for (const { ref, file } of fieldFiles) {
+    fields[ref] = bodyOf(file)
+    markdown.push(ref)
   }
   const parent = values.parent === undefined ? null : positiveId(values.parent, '--parent', usage)
   const appended = values['append-description-file']

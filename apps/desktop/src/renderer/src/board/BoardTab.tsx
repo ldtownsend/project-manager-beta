@@ -19,10 +19,15 @@ import {
 import { formatDay } from '../../../shared/calendar'
 import { QUEUES, stateBlock, statesFor, type Queue, type State, type WorkItem, type WorkItemType } from '../../../shared/workItems'
 import type { FileItem, PanelParams } from '../shell/items'
-import { openItem, type OpenOptions } from '../shell/tabs'
+import { openItem, openSettings, type OpenOptions } from '../shell/tabs'
 import { useWorkspaceName } from '../shell/workspaceName'
 import { repoName } from '../workItems/repos'
 import { useStateSources, useWorkItemsState } from '../workItems/useWorkItems'
+import { useBoardSettings } from '../settings/useBoardSettings'
+import { boardSection } from '../settings/sections'
+import { boardFilterRows } from '../../../shared/boardFieldFilters'
+import { columnMenuChanges, knownBoardStates } from '../../../shared/boardSettings'
+import { ColumnMenu, type ColumnMenuAt } from './ColumnMenu'
 import { SelectAllBox, SelectBox, SelectionBar, SelectionProvider, useSelection, useSelectionOf, type SelectionAction } from '../selection/selection'
 import { announceChanges } from '../workspaceChanges'
 import { AddWorkItem } from './AddWorkItem'
@@ -34,7 +39,7 @@ import { ArchiveTable } from './ArchiveTable'
 import { BacklogTable } from './BacklogTable'
 import { FamilyTable } from './FamilyTable'
 import { OpenWorkItemsContext, useHighlight, useOpenWorkItems } from './highlight'
-import { Tags, TYPE_MARKERS } from './markers'
+import { CustomFieldPills, Tags, TYPE_MARKERS } from './markers'
 import { WorkItemMenu, type WorkItemMenuAt } from './WorkItemMenu'
 
 /** Opens a Work Item from the Board, beside it; `preview` for a single click. */
@@ -68,9 +73,17 @@ export function BoardTab(props: IDockviewPanelProps<PanelParams>) {
 function BoardTabView({ params, api, containerApi }: IDockviewPanelProps<PanelParams>) {
   const { items: checked, error } = useWorkItemsState()
   const states = useStateSources()
+  // Each Repo's chosen Columns (spec section 3); until first read, every Column shows, as before.
+  const { boards, save: saveBoard } = useBoardSettings()
   const [menu, setMenu] = useState<WorkItemMenuAt | null>(null)
-  const view = boardView(params.board)
+  const [columnMenu, setColumnMenu] = useState<ColumnMenuAt | null>(null)
+  // A saved field filter that no Repo chooses any more is dropped (spec section 9), and the view saved without it.
+  const view = boardView(params.board, boards)
   const saveView = (next: BoardView) => api.updateParameters({ ...params, board: savedBoardView(next) })
+  const dropped = Object.keys(view.filter.fields ?? {}).length < Object.keys(boardView(params.board).filter.fields ?? {}).length
+  useEffect(() => {
+    if (dropped) saveView(view)
+  })
   const setView = (patch: Partial<BoardView>) => saveView({ ...view, ...patch })
   // The one Repo of the tab (#202), shared by its three views; remembered as the Workspace's last pick too.
   const withRepo = (next: BoardView, repo: string | null): BoardView => {
@@ -100,7 +113,7 @@ function BoardTabView({ params, api, containerApi }: IDockviewPanelProps<PanelPa
     openItem(containerApi, { kind: 'workItem', path } satisfies FileItem, { toSide: true, preview })
   }
 
-  const board = arrangeBoard(checked ?? [], view, new Date(), states)
+  const board = arrangeBoard(checked ?? [], view, new Date(), states, boards ?? {})
   // Selecting is per Column (Work Item 234); off Active nothing on the Board is shown, so nothing stays selected.
   const groups = view.queue === 'Active' ? board.columns.map((column) => column.workItems.map((entry) => entry.item.path)) : []
   const selection = useSelection(groups)
@@ -124,6 +137,13 @@ function BoardTabView({ params, api, containerApi }: IDockviewPanelProps<PanelPa
   const counts = queueCounts(checked)
   // A remembered Repo that holds no Work Items any more is All Repos (#202); the view keeps it.
   const repo = boardRepo(view.repo, board.repos)
+  // The Repos whose chosen Columns the Board shows, as `arrangeBoard` takes them; a Column header's Hide and Keep write theirs.
+  const columnRepos = repo !== null ? [repo] : board.repos.length > 0 ? board.repos : ['']
+  const toggleColumn = (at: ColumnMenuAt) => {
+    for (const { repo: changed, columns } of columnMenuChanges(boards ?? {}, columnRepos, (r) => knownBoardStates(states, r), at.state, !at.chosen)) {
+      saveBoard(changed, { columns })
+    }
+  }
 
   // A bulk move changes only the selected Work Items' Queue: a Feature's unselected User Stories and Bugs stay where they are.
   const moveTo = (queue: Queue): SelectionAction => ({
@@ -143,6 +163,14 @@ function BoardTabView({ params, api, containerApi }: IDockviewPanelProps<PanelPa
       onContextMenu={(event) => {
         // A card or table row by its `data-path`, or an Epic's or Feature's box header by its box's.
         const target = event.target as HTMLElement
+        // An Active Board Column's header has its own menu (spec section 3).
+        const header = target.closest<HTMLElement>('[data-column-header]')
+        const column = header && board.columns.find((c) => c.name === header.dataset.columnHeader)
+        if (column && view.queue === 'Active') {
+          event.preventDefault()
+          setColumnMenu({ state: column.name, chosen: column.chosen, x: event.clientX, y: event.clientY })
+          return
+        }
         const path =
           target.closest('[data-path]')?.getAttribute('data-path') ?? target.closest('[data-box-header]')?.closest('[data-box]')?.getAttribute('data-box')
         const found = checked.find((c) => c.status === 'valid' && c.path === path)
@@ -156,7 +184,7 @@ function BoardTabView({ params, api, containerApi }: IDockviewPanelProps<PanelPa
         <QueueSwitch queue={family === undefined ? view.queue : null} counts={counts} onChange={(queue) => saveView({ ...leaveFamily(), queue })} />
         <BoardSync />
       </div>
-      {family !== undefined && <FamilyTable checked={checked} root={family} nameOf={nameOf} onOpen={open} onClose={() => saveView(leaveFamily())} />}
+      {family !== undefined && <FamilyTable checked={checked} root={family} states={states} boards={boards ?? {}} nameOf={nameOf} onOpen={open} onClose={() => saveView(leaveFamily())} />}
       <div className={family === undefined ? 'contents' : 'hidden'}>
         {view.queue === 'Active' ? (
           <SelectionProvider value={selection}>
@@ -168,7 +196,14 @@ function BoardTabView({ params, api, containerApi }: IDockviewPanelProps<PanelPa
               nameOf={nameOf}
               onChange={setActiveBar}
             >
-              <BoardFilter view={view} checked={checked} repos={byRepo ? board.repos : []} nameOf={nameOf} onChange={(filter) => setView({ filter })} />
+              <BoardFilter
+                view={view}
+                checked={checked}
+                repos={byRepo ? board.repos : []}
+                fields={boardFilterRows(states, boards ?? {}, columnRepos, view.filter)}
+                nameOf={nameOf}
+                onChange={(filter) => setView({ filter })}
+              />
             </FilterBar>
             <div
               {...moves}
@@ -193,11 +228,21 @@ function BoardTabView({ params, api, containerApi }: IDockviewPanelProps<PanelPa
             <SelectionBar api={selection} actions={[moveTo('Backlog'), moveTo('Archive')]} />
           </SelectionProvider>
         ) : view.queue === 'Backlog' ? (
-          <BacklogTable checked={checked} states={states} repo={repo} onRepo={setRepo} nameOf={nameOf} onOpen={open} />
+          <BacklogTable checked={checked} states={states} boards={boards ?? {}} repo={repo} onRepo={setRepo} nameOf={nameOf} onOpen={open} />
         ) : (
-          <ArchiveTable checked={checked} repo={repo} onRepo={setRepo} nameOf={nameOf} onOpen={open} />
+          <ArchiveTable checked={checked} repo={repo} onRepo={setRepo} states={states} boards={boards ?? {}} nameOf={nameOf} onOpen={open} />
         )}
       </div>
+      {columnMenu && (
+        <ColumnMenu
+          at={columnMenu}
+          allRepos={columnRepos.length > 1}
+          onToggle={() => toggleColumn(columnMenu)}
+          // On All Repos, the first Repo shown's page (home first); the Settings tree lists the others beside it.
+          onSettings={() => openSettings(containerApi, boardSection(columnRepos[0]!))}
+          onClose={() => setColumnMenu(null)}
+        />
+      )}
       {menu && (
         <WorkItemMenu
           at={menu}
@@ -282,10 +327,15 @@ export function ColumnHeader({ column, group }: { column: BoardColumn; /** Its W
     <h3
       data-column-header={column.name}
       data-done={column.done || undefined}
-      className="bg-background text-muted-foreground sticky top-0 z-10 flex items-center gap-1.5 px-2 pt-3 pb-1 text-xs font-semibold tracking-wide uppercase"
+      // A State no Repo shown has chosen, here only while it holds a card the view shows (spec section 3).
+      data-unchosen={column.chosen ? undefined : ''}
+      title={column.chosen ? undefined : 'Not chosen: shows while it holds Work Items'}
+      className={`bg-background text-muted-foreground sticky top-0 z-10 flex items-center gap-1.5 px-2 pt-3 pb-1 text-xs font-semibold tracking-wide uppercase ${
+        column.chosen ? '' : 'border-muted-foreground/40 border-b border-dashed opacity-70'
+      }`}
     >
       {group && <SelectAllBox group={group} label={`Select all in ${column.name}`} />}
-      <span>{column.name}</span>
+      <span className={column.chosen ? undefined : 'italic'}>{column.name}</span>
       {column.done && (
         <span title="A done State" className="text-green-700">
           ✓
@@ -544,9 +594,9 @@ function DueBadgeView({ due }: { due: DueBadge }) {
   )
 }
 
-/** A Work Item on the Board: ID, title, type marker, due date, tags and, for Features and Epics, how many children are done. Its Parent is the box around it and its Repo the band. */
+/** A Work Item on the Board: ID, title, type marker, due date, tags, its Repo's chosen Custom fields and, for Features and Epics, how many children are done. Its Parent is the box around it and its Repo the band. */
 export function BoardWorkItemView({ entry, onOpen }: { entry: BoardWorkItem; onOpen: OpenWorkItem }) {
-  const { item, children, due } = entry
+  const { item, children, due, fields } = entry
   const marker = TYPE_MARKERS[item.type]
   // As VS Code's Explorer: a click opens a Preview, a double-click or Enter opens for keeps.
   const open = (preview: boolean) => onOpen(item.path, { preview })
@@ -597,10 +647,11 @@ export function BoardWorkItemView({ entry, onOpen }: { entry: BoardWorkItem; onO
         <StageSlot pushed={!children} />
       </div>
       <div className="pt-0.5 break-words">{item.title}</div>
-      {(due || item.tags.length > 0) && (
+      {(due || item.tags.length > 0 || fields) && (
         <div className="flex flex-wrap items-center gap-1 pt-1">
           {due && <DueBadgeView due={due} />}
           <Tags tags={item.tags} />
+          {fields && <CustomFieldPills fields={fields} />}
         </div>
       )}
     </li>

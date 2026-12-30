@@ -2,10 +2,14 @@
 // Work Items in each and in what order. No UI here, so the Board tab, its
 // moves (#38) and anything else that ranks like the Board share one model.
 
+import { activeFieldFilters, chosenFieldFilters, matchesFieldFilters, savedFieldFilters, type FieldFilters } from './boardFieldFilters'
+import { columnChosen, repoBoard, type BoardSettingsByRepo } from './boardSettings'
 import { addDays, localToday, type Day } from './calendar'
+import { shownCustomFields, type ShownCustomField } from './customFieldValues'
 import {
   asStateSources,
   DEFAULT_STATES,
+  fieldDefinitionsFor,
   hasFamily,
   idFromFileName,
   parentLookup,
@@ -67,6 +71,12 @@ export interface BoardFilter {
   parent?: string
   /** Only Work Items carrying every one of these tags. */
   tags?: string[]
+  /**
+   * Only Work Items whose chosen Custom fields match, by reference name
+   * (docs/specs/board-settings-custom-fields.md, section 9): any of a picklist's
+   * values picked, Yes or No, or text a value contains (`matchesFieldFilters`).
+   */
+  fields?: FieldFilters
 }
 
 /** A tab opens on Active, every pill off: the Board is the Active Queue. */
@@ -114,6 +124,8 @@ export interface BoardWorkItem {
   children?: { done: number; total: number }
   /** Its due date as a badge, when it has one. */
   due?: DueBadge
+  /** Its Repo's chosen Custom fields that have a value, in order (spec section 7); absent when none has. */
+  fields?: ShownCustomField[]
 }
 
 /** How a due date reads on the Board: past and not done, within two days, later, or done. */
@@ -177,6 +189,11 @@ export interface BoardColumn {
   /** The State that lands in it. */
   name: State
   done: boolean
+  /**
+   * Whether a Repo shown has chosen it (docs/specs/board-settings-custom-fields.md, section 3); one
+   * that isn't shows only while it holds a card the view shows, and its header says so.
+   */
+  chosen: boolean
   /** Every Work Item in the Column, top to bottom as the bands show them: what moves and the keyboard walk. */
   workItems: BoardWorkItem[]
 }
@@ -193,14 +210,17 @@ export interface Board {
  * A view as a layout saves it, All Repos leaving `repo` out, or as an older one may have: a level
  * instead of pills, and the Repos and types in the filter.
  */
-type SavedFilter = { text?: unknown; parent?: unknown; tags?: unknown; repos?: unknown; types?: unknown }
+type SavedFilter = { text?: unknown; parent?: unknown; tags?: unknown; fields?: unknown; repos?: unknown; types?: unknown }
 export type SavedBoardView = Omit<Partial<BoardView>, 'filter' | 'repo'> & { repo?: string; level?: unknown; filter?: SavedFilter }
 
 const isType = (type: unknown): type is WorkItemType => WORK_ITEM_TYPES.includes(type as WorkItemType)
 const isStringList = (list: unknown): list is string[] => Array.isArray(list) && list.every((entry) => typeof entry === 'string')
 
-/** A saved view, filled out with defaults: params from an older or damaged layout still give a working Board. */
-export function boardView(saved: SavedBoardView | undefined): BoardView {
+/**
+ * A saved view, filled out with defaults: params from an older or damaged layout still give a working Board.
+ * Given the Board settings (`boards`), a field filter no Repo chooses any more is dropped (spec section 9).
+ */
+export function boardView(saved: SavedBoardView | undefined, boards?: BoardSettingsByRepo | null): BoardView {
   // A view saved before Work Item 233 has no Queue, and opens on Active; its "Show older" is dropped.
   const queue = saved?.queue && QUEUES.includes(saved.queue) ? saved.queue : DEFAULT_BOARD_VIEW.queue
   const old: SavedFilter = saved?.filter ?? {}
@@ -215,8 +235,10 @@ export function boardView(saved: SavedBoardView | undefined): BoardView {
   const filter: BoardFilter = { text: typeof old.text === 'string' ? old.text : '' }
   if (typeof old.parent === 'string') filter.parent = old.parent
   if (isStringList(old.tags)) filter.tags = old.tags
+  const fields = savedFieldFilters(old.fields)
+  if (fields) filter.fields = fields
   const family = typeof saved?.family === 'string' ? { family: saved.family } : {}
-  return { queue, types, repo, filter, ...family }
+  return { queue, types, repo, filter: boards ? chosenFieldFilters(filter, boards) : filter, ...family }
 }
 
 /** A view as its panel's params save it: All Repos leaves `repo` out, as the saved format always has. */
@@ -237,9 +259,9 @@ export function queueCounts(checked: readonly CheckedWorkItem[]): QueueCounts {
   return counts
 }
 
-/** How many parts of a filter are narrowing the Board, for the filter menu's badge. */
+/** How many parts of a filter are narrowing the Board, for the filter menu's badge: each field filter on counts as one. */
 export function activeFilters(filter: BoardFilter): number {
-  return [filter.parent !== undefined, (filter.tags?.length ?? 0) > 0].filter(Boolean).length
+  return [filter.parent !== undefined, (filter.tags?.length ?? 0) > 0].filter(Boolean).length + activeFieldFilters(filter.fields)
 }
 
 /** Every tag on a Work Item of the types the pills show as cards, sorted, for the filter menu. */
@@ -318,6 +340,7 @@ export function arrangeBoard(
   view: BoardView,
   now: Date,
   states: readonly WorkspaceState[] | StateSources = DEFAULT_STATES,
+  boards: BoardSettingsByRepo = {},
 ): Board {
   const sources = asStateSources(states)
   const valid = validItems(checked)
@@ -350,14 +373,21 @@ export function arrangeBoard(
       (text === '' || item.title.toLowerCase().includes(text)) &&
       (filter.parent === undefined || (item.repo === parentRepo && matchesParent(item))) &&
       (repo === null || item.repo === repo) &&
-      wantedTags.every((tag) => item.tags.includes(tag)),
+      wantedTags.every((tag) => item.tags.includes(tag)) &&
+      matchesFieldFilters(item, filter.fields, sources),
   )
 
   const today = localToday(now)
   const toBoard = (item: WorkItem): BoardWorkItem => {
     const parentTitle = parentOfItem(item)?.title
     const due = dueBadge(item, today)
-    const entry: BoardWorkItem = { item, ...(parentTitle !== undefined ? { parentTitle } : {}), ...(due ? { due } : {}) }
+    const fields = shownCustomFields(repoBoard(boards, item.repo).fields, item.customFields, fieldDefinitionsFor(sources, item.repo, item.type))
+    const entry: BoardWorkItem = {
+      item,
+      ...(parentTitle !== undefined ? { parentTitle } : {}),
+      ...(due ? { due } : {}),
+      ...(fields.length > 0 ? { fields } : {}),
+    }
     if (hasFamily(item.type)) {
       const children = valid.filter((child) => child.repo === item.repo && child.parent === item.id)
       entry.children = { done: children.filter((child) => child.done).length, total: children.length }
@@ -365,13 +395,23 @@ export function arrangeBoard(
     return entry
   }
 
-  const columnStates = boardColumnStates(sources, repo !== null ? [repo] : repos.length > 0 ? repos : [''], types)
+  const columnRepos = repo !== null ? [repo] : repos.length > 0 ? repos : ['']
+  const listed = boardColumnStates(sources, columnRepos, types)
+  // Chosen Columns (spec section 3): a State a Repo shown has chosen, among its own States, or one a card shown is in.
+  const chosen = (name: State) =>
+    columnRepos.some(
+      (r) => types.some((type) => statesFor(sources, r, type).some((state) => state.name === name)) && columnChosen(repoBoard(boards, r), name),
+    )
+  const occupied = new Set(shown.map((item) => item.state))
+  const columnStates = listed.filter(({ name }) => chosen(name) || occupied.has(name)).map((state) => ({ ...state, chosen: chosen(state.name) }))
+  // Nothing chosen and nothing on show: the first State keeps a Column, so the Board is still drawn.
+  if (columnStates.length === 0 && listed.length > 0) columnStates.push({ ...listed[0]!, chosen: true })
   // A State no list has (an ADO process not cached yet) still gets a Column, so its card isn't lost.
   for (const item of shown) {
-    if (!columnStates.some((state) => state.name === item.state)) columnStates.push({ name: item.state, done: item.done })
+    if (!columnStates.some((state) => state.name === item.state)) columnStates.push({ name: item.state, done: item.done, chosen: true })
   }
   // With no States to show at all, the Workspace's keep the Board drawn.
-  if (columnStates.length === 0) columnStates.push(...sources.workspace)
+  if (columnStates.length === 0) columnStates.push(...sources.workspace.map((state) => ({ ...state, chosen: true })))
   const columnOf = (item: WorkItem) => columnStates.findIndex((state) => state.name === item.state)
   const count = columnStates.length
 
@@ -388,10 +428,10 @@ export function arrangeBoard(
     bands.push({ repo: repo ?? '', boxes: [], rows: 0, cells: emptyCells(count) })
   }
 
-  const columns = columnStates.map(({ name, done }, index): BoardColumn => {
+  const columns = columnStates.map(({ name, done, chosen }, index): BoardColumn => {
     const workItems = bands.flatMap((band) => columnOfBand(band, index))
     // The ✓ answers for the cards shown: a name can be done for one type or Repo and not another.
-    return { name, done: workItems.length > 0 ? workItems.every((card) => card.item.done) : done, workItems }
+    return { name, done: workItems.length > 0 ? workItems.every((card) => card.item.done) : done, chosen, workItems }
   })
 
   return { repos, columns, bands }

@@ -8,11 +8,13 @@ import type { DockviewApi, DockviewPanelApi, IDockviewPanelProps } from 'dockvie
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { parse as parseYaml } from 'yaml'
+import type { AdoFieldDefinition } from '../../../shared/ado'
 import type { TextFile, WriteResult } from '../../../shared/api'
 import { isBrowsableUrl } from '../../../shared/browser'
 import { matchOrdinal } from '../../../shared/search'
 import { tagRangesIn } from '../../../shared/tags'
-import { CALENDAR_PROVIDER_LABEL, calendarLinkOf, withSavedBody } from '../../../shared/workItems'
+import { longTextSections, type LongTextSection } from '../../../shared/tabCustomFields'
+import { CALENDAR_PROVIDER_LABEL, calendarLinkOf, frontMatterValue, withSavedBody, workItemRepoOf } from '../../../shared/workItems'
 import { useOnScreenView } from '../onScreen'
 import { readAloud, useReadable } from '../readAloud/readAloud'
 import { useReveal } from '../search/reveal'
@@ -28,8 +30,8 @@ import { fileTitle, newBrowserItem, type PanelParams } from '../shell/items'
 import { followMove, goToWorkItem, keepTab, openItem, type WorkItemStep } from '../shell/tabs'
 import type { WorkItemHistory } from '../shell/workItemHistory'
 import { fileStatusView, messageOf, useEditorFile, useTabFile, type DiskFile, type Snapshot } from '../tabFile'
-import { affectsWorkItem, concernWorkItems, notifyWorkItemsChanged, useOwnWorkItemChanges } from '../workItems/useWorkItems'
-import { WORK_ITEM_FIELD_KEYS, WorkItemFields, WorkItemPathContext } from '../workItems/WorkItemFields'
+import { affectsWorkItem, concernWorkItems, notifyWorkItemsChanged, useOwnWorkItemChanges, useStateSources } from '../workItems/useWorkItems'
+import { isWorkItemFieldKey, WorkItemFields, WorkItemPathContext } from '../workItems/WorkItemFields'
 import { WorkItemLinks, WorkItemNavigation } from '../workItems/WorkItemLinks'
 import { TitleCommitContext, WorkItemTitle } from '../workItems/WorkItemTitle'
 
@@ -104,8 +106,8 @@ const WORK_ITEM: Kind = {
   heading: workItemHeading,
   links: (properties, path) => <WorkItemLinks properties={properties} path={path} />,
   fields: {
-    keys: WORK_ITEM_FIELD_KEYS,
-    render: (properties, edit) => <WorkItemFields properties={properties} edit={edit} />,
+    keys: isWorkItemFieldKey,
+    render: (properties, edit, body) => <WorkItemFields properties={properties} edit={edit} body={body} />,
   },
 }
 
@@ -143,8 +145,9 @@ function NoteTab({ params, api, containerApi }: IDockviewPanelProps<PanelParams>
   if (status !== undefined) return status
   if (note.status !== 'open') return null
   if (note.disk.status === 'ok' && note.disk.generated) return <GeneratedFile path={path} text={note.disk.text} />
+  const Editor = kind === WORK_ITEM ? WorkItemEditor : NoteEditor
   return (
-    <NoteEditor
+    <Editor
       key={note.editorKey}
       path={path}
       visit={params.visit ?? 0}
@@ -164,6 +167,19 @@ function NoteTab({ params, api, containerApi }: IDockviewPanelProps<PanelParams>
       workItemUid={kind === WORK_ITEM ? () => uidRef.current : undefined}
     />
   )
+}
+
+/** A Work Item's editor: a note's, knowing its type's long-text Custom field sections (ADO #698). */
+function WorkItemEditor(props: NoteEditorProps) {
+  const sources = useStateSources()
+  const own = sources.repos[workItemRepoOf(props.path) ?? '']
+  // Only a change to the definitions themselves gives a new function, not each read of them.
+  const fieldsJson = JSON.stringify(own?.backend === 'ado' ? (own.fields ?? null) : null)
+  const longText = useMemo(() => {
+    const fields = JSON.parse(fieldsJson) as Record<string, AdoFieldDefinition[]> | null
+    return (type: string | undefined) => longTextSections(type === undefined ? undefined : fields?.[type])
+  }, [fieldsJson])
+  return <NoteEditor {...props} longText={longText} />
 }
 
 /** A file the app writes over again (an Agent Workspace's instructions), to be read only: an edit would be lost. */
@@ -283,6 +299,8 @@ interface NoteEditorProps {
   onConflict?: (path: string) => void
   /** A Work Item's uid, once read; absent for a note. */
   workItemUid?: () => string | undefined
+  /** A Work Item type's long-text Custom field sections, which the store doesn't keep empty either (ADO #698). */
+  longText?: (type: string | undefined) => readonly LongTextSection[]
 }
 
 function NoteEditor({
@@ -302,6 +320,7 @@ function NoteEditor({
   onDiskChanged,
   onConflict,
   workItemUid,
+  longText,
 }: NoteEditorProps) {
   /** What the editor holds, as Markdown without the final newline. */
   const latest = useRef(initialMarkdown)
@@ -407,8 +426,12 @@ function NoteEditor({
   // The store gives a Work Item back in its own form (ADO #573): where it says what the tab saved, the tab keeps its form.
   const lastSaved = useRef<{ current: string }>(undefined)
   const diskShown = useMemo(
-    () => (links !== undefined && disk.status === 'ok' && lastSaved.current ? { ...disk, text: withSavedBody(disk.text, lastSaved.current.current) } : disk),
-    [disk, links],
+    () => {
+      if (links === undefined || disk.status !== 'ok' || !lastSaved.current) return disk
+      const type = frontMatterValue(disk.text, 'type')
+      return { ...disk, text: withSavedBody(disk.text, lastSaved.current.current, longText?.(typeof type === 'string' ? type : undefined)) }
+    },
+    [disk, links, longText],
   )
   const { saved, save, bars } = useEditorFile<DiskFile>({
     path,

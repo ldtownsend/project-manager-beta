@@ -2,7 +2,7 @@ import type { FileProperty } from '@pm/editor-ui/editor'
 import { getCommandBindingIn } from '@pm/editor-ui/commands'
 import { useCommandBindings } from '@pm/editor-ui/commands/react'
 import { formatShortcut } from '@pm/editor-ui/shortcut'
-import { ArrowLeft, ArrowRight } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ExternalLink } from 'lucide-react'
 import { createContext, use, type MouseEvent } from 'react'
 import { workItemLinks, workItemRepoOf, type WorkItem } from '../../../shared/workItems'
 import { opensToSide } from '../platform'
@@ -24,7 +24,8 @@ export const WorkItemNavigation = createContext<WorkItemNavigationValue | null>(
 /**
  * A Work Item's Parent and children under its title, each a link that shows
  * it in this tab, or ⌘-click to the side; back and forward buttons once the
- * tab has somewhere to go back or forward to (Work Item 189).
+ * tab has somewhere to go back or forward to (Work Item 189); and for one
+ * synced from Azure DevOps, a link to its page there.
  */
 export function WorkItemLinks({ properties, path }: { properties: FileProperty[]; path: string }) {
   const navigation = use(WorkItemNavigation)
@@ -39,8 +40,10 @@ export function WorkItemLinks({ properties, path }: { properties: FileProperty[]
     repo,
     parent: parentText === '' ? undefined : Number(parentText),
   })
+  const own = items.find((checked) => checked.status === 'valid' && checked.repo === repo && checked.item.id === id)
+  const webUrl = own?.status === 'valid' ? own.item.webUrl : undefined
   const hasHistory = navigation.canGoBack || navigation.canGoForward
-  if (!parent && children.length === 0 && !hasHistory) return null
+  if (!parent && children.length === 0 && !hasHistory && !webUrl) return null
 
   const keyHint = (command: 'app.work-item-back' | 'app.work-item-forward') => {
     const binding = getCommandBindingIn(command, bindings)
@@ -65,6 +68,22 @@ export function WorkItemLinks({ properties, path }: { properties: FileProperty[]
 
   return (
     <nav aria-label="Work Item links" className="text-muted-foreground mt-2 flex flex-col gap-1 text-[12px]">
+      {webUrl && (
+        <div className="flex min-w-0 items-center gap-1">
+          {/* The window sends http(s) links to the system browser. */}
+          <a
+            href={webUrl}
+            target="_blank"
+            rel="noreferrer"
+            data-ado-link
+            title={webUrl}
+            className="hover:bg-accent hover:text-foreground inline-flex items-center gap-1 rounded px-1.5 py-0.5"
+          >
+            <ExternalLink size={12} />
+            Open #{id} in Azure DevOps
+          </a>
+        </div>
+      )}
       {(parent || hasHistory) && (
         <div className="flex min-w-0 items-center gap-1">
           {hasHistory && (

@@ -7,6 +7,7 @@ import { readFile, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { WORKSPACE_SETTINGS_FILE, type Repo, type RepoCandidate, type RepoWorktree } from '../shared/api'
+import { boardNames, boardSettingsOf, type BoardSettingsByRepo, type BoardSettingsChange } from '../shared/boardSettings'
 import { isRepoFolderName, repoName } from '../shared/repoName'
 import { workspaceStatesOf, type WorkspaceState, type WorkspaceStates } from '../shared/workItems'
 import {
@@ -164,6 +165,11 @@ async function settingsJson(root: string, options: RepoOptions): Promise<unknown
  */
 export async function readWorkItemsSettings(root: string, options: RepoOptions = {}): Promise<WorkItemsSettings> {
   return workItemsSettingsOf(await settingsJson(root, options))
+}
+
+/** Each Repo's Board settings, its `workItems.board` (docs/specs/board-settings-custom-fields.md, section 1). */
+export async function readBoardSettings(root: string, options: RepoOptions = {}): Promise<BoardSettingsByRepo> {
+  return boardSettingsOf(await settingsJson(root, options))
 }
 
 /** Whether a Workspace-relative path is an excluded folder or inside one. */
@@ -618,6 +624,49 @@ export function withRepoWorkItems(text: string | null, name: string, config: Rep
         : entry,
     ),
   })
+}
+
+/** `block` with its `board` changed as `change` says, and with `board` gone when nothing is left in it. */
+function withBoardChanged(block: Record<string, unknown>, change: BoardSettingsChange): Record<string, unknown> {
+  const board = objectEntry(block.board)
+  if (change.columns === null) delete board.columns
+  else if (change.columns !== undefined) board.columns = boardNames(change.columns)
+  if (change.fields !== undefined) {
+    const fields = boardNames(change.fields)
+    if (fields.length > 0) board.fields = fields
+    else delete board.fields
+  }
+  if (Object.keys(board).length > 0) block.board = board
+  else delete block.board
+  return block
+}
+
+/**
+ * `.project-manager.json`'s text with a Repo's Board settings changed in its
+ * `workItems.board` (the home repo's, `''`, in the top-level block): each key
+ * `change` gives is written, `columns: null` removing the key for every Column
+ * and `"columns": []` choosing none. Every other key and entry is kept; a block
+ * left empty is taken out, and an entry left with only its name goes back to a
+ * bare name. Throws when the text isn't a JSON object or the Repo isn't listed.
+ */
+export function withRepoBoard(text: string | null, name: string, change: BoardSettingsChange): string {
+  const settings = editable(text)
+  if (!name) {
+    const block = withBoardChanged(objectEntry(settings.workItems), change)
+    if (Object.keys(block).length > 0) settings.workItems = block
+    else delete settings.workItems
+    return written(settings)
+  }
+  const entries: unknown[] = Array.isArray(settings.repos) ? settings.repos : []
+  if (!entries.some((entry) => entryName(entry) === name)) throw new Error(`${name} isn't one of the Workspace's Repos.`)
+  const changed = (entry: unknown) => {
+    const kept: Record<string, unknown> = { ...objectEntry(entry), name }
+    const block = withBoardChanged(objectEntry(kept.workItems), change)
+    if (Object.keys(block).length > 0) kept.workItems = block
+    else delete kept.workItems
+    return Object.keys(kept).length === 1 ? name : kept
+  }
+  return written({ ...settings, repos: entries.map((entry) => (entryName(entry) === name ? changed(entry) : entry)) })
 }
 
 /** The folders the checked list puts in or out of a claude's reach (Work Item 137), all absolute. */

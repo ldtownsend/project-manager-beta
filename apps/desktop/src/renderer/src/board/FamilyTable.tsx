@@ -1,7 +1,8 @@
+import type { BoardSettingsByRepo } from '../../../shared/boardSettings'
 import { familyOutline, tableRepos } from '../../../shared/queueTable'
-import { idFromFileName, type CheckedWorkItem, type Queue, type WorkItem } from '../../../shared/workItems'
+import { idFromFileName, type CheckedWorkItem, type Queue, type StateSources, type WorkItem } from '../../../shared/workItems'
 import type { OpenWorkItem } from './BoardTab'
-import { QueueTable, rowId, useCollapsed, type TableColumn } from './QueueTable'
+import { customFieldTableColumns, QueueTable, rowId, useCollapsed, type TableColumn } from './QueueTable'
 
 /** Each Queue's label in the family view, so the Backlog, Active and the Archive tell apart at a glance. */
 const QUEUE_LABELS: Record<Queue, string> = {
@@ -17,17 +18,22 @@ const QUEUE_LABELS: Record<Queue, string> = {
  * root with how many descendants are done, and its × (`onClose`) goes back to
  * the view the tab came from. No filter narrows it, and there is no selecting
  * or re-ranking here. A root that is gone or no longer an Epic or Feature is
- * said so, with the ×.
+ * said so, with the ×. Its Repo's chosen Custom fields are columns after State.
  */
 export function FamilyTable({
   checked,
   root,
+  states,
+  boards,
   nameOf,
   onOpen,
   onClose,
 }: {
   checked: readonly CheckedWorkItem[]
   root: string
+  states: StateSources
+  /** Each Repo's Board settings, whose chosen Custom fields are columns (spec section 8). */
+  boards: BoardSettingsByRepo
   nameOf: (repo: string) => string
   onOpen: OpenWorkItem
   onClose: () => void
@@ -63,6 +69,8 @@ export function FamilyTable({
   const columns: TableColumn[] = [
     { header: 'Queue', className: 'w-24', cell: (row) => <QueueCell queue={row.item.queue} /> },
     { header: 'State', className: 'w-36', cell: (row) => <StateCell item={row.item} /> },
+    // A family is one Repo's: a Parent is looked up in its own.
+    ...customFieldTableColumns([family.root.repo], boards, states),
   ]
   const toolbar = (
     <div data-family={root} className="border-border flex items-center gap-3 border-b px-3 py-2">

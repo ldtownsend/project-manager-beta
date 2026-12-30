@@ -86,12 +86,19 @@ export function useWorkItems(): CheckedWorkItem[] | null {
   return useWorkItemsState().items
 }
 
+const UNREAD_STATE_SOURCES = stateSources(DEFAULT_STATES)
+
 /**
  * Where each Repo's States come from (ADR 0009), kept current with changes to
  * `.project-manager.json`. Every Repo has the default States until first read.
  */
 export function useStateSources(): StateSources {
-  const [states, setStates] = useState(() => stateSources(DEFAULT_STATES))
+  return useReadStateSources() ?? UNREAD_STATE_SOURCES
+}
+
+/** As `useStateSources`, but null until first read, for a view that mustn't offer the default States in the meantime (a Board page in Settings). */
+export function useReadStateSources(): StateSources | null {
+  const [states, setStates] = useState<StateSources | null>(null)
   const [refresh] = useState(() => latestOnly(() => window.desktop.workItems.stateSources().then(setStates, () => {})))
   useEffect(() => {
     refresh()

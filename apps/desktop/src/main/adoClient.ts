@@ -7,12 +7,14 @@ import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type {
+  AdoCatalogueField,
   AdoFieldValues,
   AdoNewWorkItem,
+  AdoPicklist,
   AdoProject,
   AdoScope,
   AdoState,
-  AdoTypeFields,
+  AdoTypeField,
   AdoWorkItem,
   AdoWorkItemChange,
   AzDeviceCode,
@@ -31,8 +33,6 @@ const API_VERSION = 'api-version=7.1'
 /** The most Work Items one batch request answers. */
 const BATCH_SIZE = 200
 
-const DUE_DATE = 'Microsoft.VSTS.Scheduling.DueDate'
-const COMPLETED_WORK = 'Microsoft.VSTS.Scheduling.CompletedWork'
 const PARENT_LINK = 'System.LinkTypes.Hierarchy-Reverse'
 const MULTILINE_FIELDS = ['System.Description', 'Microsoft.VSTS.Common.AcceptanceCriteria', 'Microsoft.VSTS.TCM.ReproSteps']
 const JSON_PATCH = 'application/json-patch+json'
@@ -429,10 +429,39 @@ export function createAdoClient(runner: AzRunner) {
       return answer.value.map(({ name, category }) => ({ name, category, done: category === 'Completed' }))
     },
 
-    async typeFields(scope: AdoScope, type: string): Promise<AdoTypeFields> {
-      const answer = await rest<{ value: { referenceName: string }[] }>(scope, 'get', witUrl(scope, `workitemtypes/${encodeURIComponent(type)}/fields`))
-      const fields = answer.value.map((field) => field.referenceName)
-      return { fields, dueDate: fields.includes(DUE_DATE), completedWork: fields.includes(COMPLETED_WORK) }
+    /** The organization's field catalogue: every field's data type, read-only flag and picklist, which no per-type call gives. */
+    async listFields(scope: AdoScope): Promise<AdoCatalogueField[]> {
+      type Field = Partial<AdoCatalogueField> & { referenceName: string }
+      const answer = await rest<{ value: Field[] }>(scope, 'get', `${orgUrl(scope.org)}/_apis/wit/fields?${API_VERSION}`)
+      return answer.value.map((field) => ({
+        referenceName: field.referenceName,
+        name: field.name ?? field.referenceName,
+        type: field.type ?? 'unknown',
+        readOnly: field.readOnly === true,
+        isIdentity: field.isIdentity === true,
+        isPicklist: field.isPicklist === true,
+        picklistId: field.picklistId ?? null,
+      }))
+    },
+
+    /** The fields a work item type has, whether each is always required, its default and a built-in list's values, as ADO answers them. */
+    async typeFields(scope: AdoScope, type: string): Promise<AdoTypeField[]> {
+      type Field = { referenceName: string; name?: string; alwaysRequired?: boolean; defaultValue?: unknown; allowedValues?: unknown[] }
+      const url = `${witUrl(scope, `workitemtypes/${encodeURIComponent(type)}/fields`)}&$expand=allowedValues`
+      const answer = await rest<{ value: Field[] }>(scope, 'get', url)
+      return answer.value.map((field) => ({
+        referenceName: field.referenceName,
+        name: field.name ?? field.referenceName,
+        alwaysRequired: field.alwaysRequired === true,
+        defaultValue: field.defaultValue == null || field.defaultValue === '' ? null : String(field.defaultValue),
+        allowedValues: (field.allowedValues ?? []).map(String),
+      }))
+    },
+
+    /** A picklist's items, and whether other values are allowed too. */
+    async getPicklist(scope: AdoScope, id: string): Promise<AdoPicklist> {
+      const answer = await rest<Partial<AdoPicklist>>(scope, 'get', `${orgUrl(scope.org)}/_apis/work/processes/lists/${encodeURIComponent(id)}?${API_VERSION}`)
+      return { id, type: answer.type ?? 'String', items: answer.items ?? [], isSuggested: answer.isSuggested === true }
     },
 
     /** The IDs a flat WIQL query finds, in its order; `@project` in it is this project. */

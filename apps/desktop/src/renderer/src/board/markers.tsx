@@ -1,3 +1,4 @@
+import { customFieldTooltip, type ShownCustomField } from '../../../shared/customFieldValues'
 import type { WorkItemType } from '../../../shared/workItems'
 
 // The small marks a Work Item carries wherever the Board tab shows it: on a
@@ -24,4 +25,22 @@ export function Tags({ tags }: { tags: readonly string[] }) {
       ))}
     </div>
   )
+}
+
+/**
+ * A card's chosen Custom fields (docs/specs/board-settings-custom-fields.md, section 7): a small
+ * bordered pill each, the display name muted then the value, cut off at the card's width with the
+ * full value in the tooltip.
+ */
+export function CustomFieldPills({ fields }: { fields: readonly ShownCustomField[] }) {
+  return fields.map((field) => (
+    <span
+      key={field.referenceName}
+      data-custom-field={field.referenceName}
+      title={customFieldTooltip(field)}
+      className="border-border max-w-full truncate rounded border px-1 text-[11px] leading-4"
+    >
+      <span className="text-muted-foreground">{field.name}</span> {field.text}
+    </span>
+  ))
 }

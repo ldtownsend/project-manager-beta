@@ -60,11 +60,65 @@ export interface AdoState {
   done: boolean
 }
 
-/** A work item type's fields, by reference name, and whether it has the two a process may lack. */
-export interface AdoTypeFields {
-  fields: string[]
-  dueDate: boolean
-  completedWork: boolean
+/** A field in the organization's catalogue, `_apis/wit/fields`: the only place its data type and read-only flag are (spec §4). */
+export interface AdoCatalogueField {
+  referenceName: string
+  name: string
+  type: string
+  readOnly: boolean
+  isIdentity: boolean
+  isPicklist: boolean
+  picklistId: string | null
+}
+
+/** A field as one work item type has it, `workitemtypes/{type}/fields?$expand=allowedValues`. */
+export interface AdoTypeField {
+  referenceName: string
+  name: string
+  alwaysRequired: boolean
+  /** As ADO answers it: a string, even for a number field. */
+  defaultValue: string | null
+  /** The built-in lists' values, as strings even for a number field (Priority's are `"1"`…`"4"`). */
+  allowedValues: string[]
+}
+
+/** A picklist, `_apis/work/processes/lists/{id}`. Picklists belong to the organization. */
+export interface AdoPicklist {
+  id: string
+  /** `String`, `Integer` or `Double`. */
+  type: string
+  items: (string | number)[]
+  /** Whether a value outside `items` is allowed too. */
+  isSuggested: boolean
+}
+
+/**
+ * A field of one work item type, as the process cache keeps it beside the
+ * type's States (spec §4, ADR 0016): the catalogue's facts, the type's, and a
+ * picklist's items. Number fields' values are numbers.
+ */
+export interface AdoFieldDefinition {
+  referenceName: string
+  /** The display name. */
+  name: string
+  /**
+   * The catalogue's data type: `string`, `integer`, `double`, `boolean`,
+   * `dateTime`, `plainText`, `html`, `treePath`, `history`, `guid`,
+   * `identity`, `picklistString`, `picklistInteger` or `picklistDouble`;
+   * `unknown` when the catalogue doesn't have the field.
+   */
+  type: string
+  /** Org-wide: no per-type read-only flag can be read. */
+  readOnly: boolean
+  isIdentity: boolean
+  isPicklist: boolean
+  picklistId: string | null
+  alwaysRequired: boolean
+  defaultValue: string | number | boolean | null
+  /** A picklist's items, or a built-in list's values; empty when the field has no list. */
+  allowedValues: (string | number)[]
+  /** A picklist that takes values outside `allowedValues` too (the list's `isSuggested`). */
+  suggested: boolean
 }
 
 /** A Work Item as Azure DevOps holds it. */
@@ -79,7 +133,7 @@ export interface AdoWorkItem {
 }
 
 /** Field values to write, by reference name; null clears a field. */
-export type AdoFieldValues = Record<string, string | number | null>
+export type AdoFieldValues = Record<string, string | number | boolean | null>
 
 export interface AdoNewWorkItem {
   fields: AdoFieldValues

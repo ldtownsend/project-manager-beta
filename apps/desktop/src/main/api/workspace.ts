@@ -8,6 +8,7 @@ import {
   expandPath,
   findRepoCandidates,
   findRepos,
+  readBoardSettings,
   readWorkItemsSettings,
   readWorkspaceSettings,
   suggestedRepoName,
@@ -18,6 +19,7 @@ import {
   withFolderRemoved,
   withRepoAbout,
   withRepoChecked,
+  withRepoBoard,
   withRepoWorkItems,
 } from '../repos'
 import { defaultNewRepoLocation, ghCli, makeNewRepo } from '../newRepo'
@@ -66,6 +68,8 @@ export function workspaceApi(context: ItemContext): DesktopApi['workspace'] {
     workItemsSettings: () => readWorkItemsSettings(root(), shared.options),
     setAdoDefaults: (defaults) => editSettings((text) => withAdoDefaults(text, defaults)),
     setRepoWorkItems: (repo, config) => editSettings((text) => withRepoWorkItems(text, repo, config)),
+    boardSettings: () => readBoardSettings(root(), shared.options),
+    setRepoBoard: (repo, change) => editSettings((text) => withRepoBoard(text, repo, change)),
     repoCandidates: () => findRepoCandidates(root(), shared.options),
     checkRepo: async (name, checked) => {
       if (checked && !(await findRepoCandidates(root(), shared.options)).some((c) => c.name === name && !c.missing)) {

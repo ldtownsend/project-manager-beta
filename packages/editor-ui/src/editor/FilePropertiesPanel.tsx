@@ -80,7 +80,7 @@ export function FilePropertiesPanel({
 	onChange: (state: FrontMatterState, frontMatter: string) => void;
 	onDraftChange: (state: FrontMatterState, frontMatter: string) => void;
 	/** Not in Hubble: keys edited by `children` instead of a row of their own (Work Item 14). */
-	hiddenKeys?: readonly string[];
+	hiddenKeys?: readonly string[] | ((key: string) => boolean);
 	/** Not in Hubble: the app's own field controls, above the rows. */
 	children?: ReactNode;
 }) {
@@ -121,7 +121,11 @@ export function FilePropertiesPanel({
 							(current) => current.draftId === property.draftId,
 						)?.key ?? property.key;
 					// A name still being typed keeps its row until it's committed.
-					if (property.key === committedKey && hiddenKeys.includes(committedKey))
+					const hidden =
+						typeof hiddenKeys === "function"
+							? hiddenKeys(committedKey)
+							: hiddenKeys.includes(committedKey);
+					if (property.key === committedKey && hidden)
 						return null;
 					return (
 						<PropertyRow

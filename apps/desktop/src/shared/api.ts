@@ -14,6 +14,7 @@ import type { SearchMatch } from './search'
 import type { T3Status } from './t3'
 import type { TagCount } from './tags'
 import type { AdoDefaults, RepoWorkItemsConfig, WorkItemsSettings } from './workItemsBackend'
+import type { BoardSettingsByRepo, BoardSettingsChange } from './boardSettings'
 import type { Queue, State, StateSources, WorkItem, WorkItemSections, WorkItemType, WorkspaceState, WorkspaceStates, ValidWorkItem } from './workItems'
 
 export interface WorkspaceInfo {
@@ -504,7 +505,12 @@ export type WorkItemFile =
 /** `rejected`: the text breaks the Work Item rules, so nothing was written. */
 export type WorkItemSaveResult =
   /** `path`: where it is now, renamed to its new slug after a title change. */
-  | { status: 'saved'; path: string }
+  | {
+      status: 'saved'
+      path: string
+      /** What the save dropped and let the rest through without: a dotted key that is no Custom field of the type (ADO #697). */
+      warnings?: string[]
+    }
   | { status: 'missing' }
   | { status: 'conflict' }
   | { status: 'rejected'; problems: string[] }
@@ -590,6 +596,17 @@ export interface DesktopApi {
     setAdoDefaults(defaults: AdoDefaults): Promise<void>
     /** Saves a checked Repo's `workItems` block, keys the app doesn't know kept. Rejects, writing nothing, if it breaks the rules. */
     setRepoWorkItems(repo: string, config: RepoWorkItemsConfig): Promise<void>
+    /**
+     * Each Repo's Board settings, its `workItems.board` (docs/specs/board-settings-custom-fields.md,
+     * section 1): its chosen Columns and Custom fields. `repoBoard` gives a Repo's, the defaults for one with none.
+     */
+    boardSettings(): Promise<BoardSettingsByRepo>
+    /**
+     * Changes a Repo's Board settings (`''` the home repo): each key given is written,
+     * `columns: null` meaning every Column again. Other keys are kept. Rejects, writing
+     * nothing, when the Repo isn't listed or the file isn't a JSON object.
+     */
+    setRepoBoard(repo: string, change: BoardSettingsChange): Promise<void>
     /** Every folder one level down with its own `.git`, checked or not, by name, and any listed Repo that has gone. */
     repoCandidates(): Promise<RepoCandidate[]>
     /**
@@ -1247,6 +1264,8 @@ export const API_CHANNELS: readonly ApiChannel[] = [
   'workspace.workItemsSettings',
   'workspace.setAdoDefaults',
   'workspace.setRepoWorkItems',
+  'workspace.boardSettings',
+  'workspace.setRepoBoard',
   'workspace.repoCandidates',
   'workspace.checkRepo',
   'workspace.describeRepo',

@@ -1,7 +1,8 @@
-import type { EditFrontMatter, FileProperty } from '@pm/editor-ui/editor'
+import type { EditFrontMatter, EditorBody, FileProperty } from '@pm/editor-ui/editor'
 import { createContext, use, useState, type ReactNode } from 'react'
 import {
   DEFAULT_QUEUE,
+  fieldDefinitionsFor,
   hasStoryPoints,
   isTag,
   parentChoices,
@@ -22,9 +23,14 @@ import { useRepos } from '../shell/repoStore'
 import { repoName } from './repos'
 import { useWorkspaceName } from '../shell/workspaceName'
 import { useStateSources, useWorkItems, workItemLabel } from './useWorkItems'
+import { CustomFields } from './CustomFields'
+import { isCustomFieldKey } from '../../../shared/tabCustomFields'
 
 /** The frontmatter keys the pickers edit, in place of the properties panel's plain rows. */
 export const WORK_ITEM_FIELD_KEYS = ['state', 'queue', 'priority', 'parent', 'storyPoints', 'timeSpent', 'tags'] as const
+
+/** Whether the panel edits a key with its own controls: a picker's, or a dotted Custom field's (ADO #697). */
+export const isWorkItemFieldKey = (key: string): boolean => (WORK_ITEM_FIELD_KEYS as readonly string[]).includes(key) || isCustomFieldKey(key)
 
 /** The path of the Work Item whose fields are shown, so its Parent picker offers only its own Repo's Work Items. */
 export const WorkItemPathContext = createContext<string | null>(null)
@@ -37,7 +43,7 @@ const control = 'border-border bg-background h-7 rounded border px-2 text-[12px]
  * change sets just its own frontmatter line with `setFields`, so unknown keys,
  * comments and quoting stay as they are, and saves like any edit to the tab.
  */
-export function WorkItemFields({ properties, edit }: { properties: FileProperty[]; edit: EditFrontMatter }) {
+export function WorkItemFields({ properties, edit, body }: { properties: FileProperty[]; edit: EditFrontMatter; body?: EditorBody }) {
   const items = useWorkItems() ?? []
   const sources = useStateSources()
   const path = use(WorkItemPathContext)
@@ -60,6 +66,7 @@ export function WorkItemFields({ properties, edit }: { properties: FileProperty[
   const tagsProperty = value('tags')
   const tags = tagsProperty?.type === 'tags' ? tagsProperty.value : scalar(tagsProperty) ? [scalar(tagsProperty)] : []
   const parents = parentChoices(items, workItemType, repo)
+  const own = items.find((checked) => checked.status === 'valid' && checked.path === path)
 
   return (
     <div role="group" aria-label="Work Item fields" className="flex flex-col gap-1.5 pb-1">
@@ -144,6 +151,14 @@ export function WorkItemFields({ properties, edit }: { properties: FileProperty[
       <Field label="Tags">
         <Tags values={tags} onChange={(next) => set({ tags: next.length > 0 ? next : undefined })} />
       </Field>
+      <CustomFields
+        properties={properties}
+        definitions={repo === undefined ? undefined : fieldDefinitionsFor(sources, repo, workItemType)}
+        stored={own?.status === 'valid' ? own.item.customFields : undefined}
+        type={workItemType}
+        set={set}
+        body={body}
+      />
     </div>
   )
 }

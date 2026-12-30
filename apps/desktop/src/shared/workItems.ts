@@ -4,7 +4,8 @@
 // and the app plugin's tool and hook (#46) all run the same code.
 
 import { isMap, parseDocument, stringify } from 'yaml'
-import type { AdoState } from './ado'
+import type { AdoFieldDefinition, AdoState } from './ado'
+import { checkCustomFields, longTextSections, longTextValue, tabCustomFields, type LongTextSection } from './tabCustomFields'
 
 /**
  * The folder that holds Work Items, flat: re-parenting never moves a file. The
@@ -102,8 +103,14 @@ export function isDoneState(states: readonly WorkspaceState[], state: State): bo
  */
 export type AdoProcessStates = Partial<Record<WorkItemType, readonly AdoState[] | null>>
 
-/** One Repo's effective backend, with the cached process of an ADO-backed one. */
-export type RepoStates = { backend: 'local' } | { backend: 'ado'; process: AdoProcessStates }
+/** Each Work Item type's field definitions in an ADO process, beside its States (ADR 0016); a type not cached yet is left out. */
+export type AdoProcessFields = Partial<Record<WorkItemType, readonly AdoFieldDefinition[]>>
+
+/**
+ * One Repo's effective backend, with the cached process of an ADO-backed one:
+ * its States, and the field definitions the window shows Custom fields by.
+ */
+export type RepoStates = { backend: 'local' } | { backend: 'ado'; process: AdoProcessStates; fields?: AdoProcessFields }
 
 /** What every Repo's States are read from. Plain data, so it crosses to the window. */
 export interface StateSources {
@@ -122,6 +129,12 @@ export function statesFor(sources: StateSources, repo: string, type: WorkItemTyp
   const own = sources.repos[repo]
   if (own?.backend !== 'ado') return sources.workspace
   return (own.process[type] ?? []).map(({ name, done }) => ({ name, done }))
+}
+
+/** The cached field definitions of `type` in `repo`; undefined for a Local Repo, or before they are cached. */
+export function fieldDefinitionsFor(sources: StateSources, repo: string, type: WorkItemType): readonly AdoFieldDefinition[] | undefined {
+  const own = sources.repos[repo]
+  return own?.backend === 'ado' ? own.fields?.[type] : undefined
 }
 
 /** Whether this Work Item may be moved to `state`: one of its Repo's States for its type. */
@@ -265,7 +278,8 @@ export function calendarLinkOf(value: unknown): CalendarLink | undefined {
 
 export interface WorkItem extends WorkItemFields {
   uid?: string
-  bodyFormat?: Partial<Record<keyof WorkItemSections, 'Markdown' | 'HTML'>>
+  /** Which multiline fields hold HTML: its sections by name, and html Custom fields by reference name (ADO #698). */
+  bodyFormat?: Partial<Record<keyof WorkItemSections, 'Markdown' | 'HTML'>> & { [ref: string]: 'Markdown' | 'HTML' | undefined }
   /** Workspace-relative path with `/`, an address and not a file: a Work Item's identity, as its ID is unique only within its Repo. */
   path: string
   /** The Repo it belongs to; `''` for the home repo. */
@@ -273,6 +287,13 @@ export interface WorkItem extends WorkItemFields {
   /** Whether its State is one of the Workspace's done States: never overdue, and counted as done. */
   done: boolean
   sections: WorkItemSections
+  /** Its page in Azure DevOps, for a Work Item synced from there. */
+  webUrl?: string
+  /**
+   * An ADO Work Item's Custom fields (ADR 0016): every unmodelled field, by
+   * reference name, as ADO returns it. Absent when it has none, and for a Local one.
+   */
+  customFields?: Readonly<Record<string, unknown>>
 }
 
 /** A Work Item as the database lists it: always one that passes the check. */
@@ -280,7 +301,14 @@ export type ValidWorkItem = Extract<CheckedWorkItem, { status: 'valid' }>
 
 /** A Work Item's text after the check: a Work Item, or the reasons it isn't one. */
 export type CheckedWorkItem =
-  | { status: 'valid'; path: string; repo: string; item: WorkItem }
+  | {
+      status: 'valid'
+      path: string
+      repo: string
+      item: WorkItem
+      /** What the check dropped and let the rest through without: a dotted key that is no Custom field of the type (ADO #697). */
+      warnings?: string[]
+    }
   | {
       status: 'invalid'
       path: string
@@ -297,6 +325,11 @@ export type CheckedWorkItem =
 export interface WorkItemSource {
   path: string
   text: string
+  /**
+   * An ADO Work Item's stored Custom field values, which its text's dotted
+   * keys are checked against: only what differs is an edit (ADO #697).
+   */
+  customFields?: Readonly<Record<string, unknown>>
 }
 
 /** The key a Work Item is looked up by: an ID is unique only within its Repo, and a Parent is always in the same Repo. */
@@ -386,7 +419,7 @@ function yamlValue(value: unknown): string {
 }
 
 /**
- * Sets (or with `undefined`, removes) top-level frontmatter keys by editing
+ * Sets (or with `undefined`, removes; with `null`, empties) top-level frontmatter keys by editing
  * only their lines, so every other key, comment and blank line stays exactly
  * as it was. New keys go at the end. The text must have frontmatter.
  */
@@ -400,7 +433,7 @@ export function setFields(text: string, patch: Record<string, unknown>): string 
     let end = start + 1
     // A key's value may continue on indented lines (a block list, say).
     if (start !== -1) while (end < lines.length && /^[ \t-]/.test(lines[end]!) && lines[end]!.trim() !== '') end++
-    const replacement = value === undefined ? [] : [`${key}: ${yamlValue(value)}`]
+    const replacement = value === undefined ? [] : value === null ? [`${key}:`] : [`${key}: ${yamlValue(value)}`]
     lines = start === -1 ? [...lines, ...replacement] : [...lines.slice(0, start), ...replacement, ...lines.slice(end)]
   }
   return ['---', ...lines, '---'].join(newline) + newline + split.body
@@ -471,37 +504,80 @@ const SECTION_HEADINGS: Record<string, keyof WorkItemSections> = {
   'repro steps': 'reproSteps',
 }
 
-/** Splits the body at its `##` headings. Text under any other heading, or none, stays in Description. */
-export function parseSections(body: string, type?: string): WorkItemSections {
-  const parts: Record<keyof WorkItemSections, string[]> = { description: [], acceptanceCriteria: [], reproSteps: [] }
-  let current: keyof WorkItemSections = 'description'
+/**
+ * Splits the body at its `##` headings: the built-in sections, and the
+ * type's long-text Custom fields (`longText`, ADO #698), each known by its
+ * heading or its reference name. Text under any other heading, or none, stays
+ * in Description.
+ */
+function splitBody(body: string, type: string | undefined, longText: readonly LongTextSection[]) {
+  const parts = new Map<string, string[]>([['description', []], ['acceptanceCriteria', []], ['reproSteps', []]])
+  const custom = new Map<string, string>()
+  for (const { definition, heading } of longText) {
+    parts.set(definition.referenceName, [])
+    custom.set(heading.toLowerCase(), definition.referenceName)
+    custom.set(definition.referenceName.toLowerCase(), definition.referenceName)
+  }
+  let current = 'description'
   let fence: string | null = null
   for (const line of body.split(/\r?\n/)) {
     const fenceMatch = /^\s*(```|~~~)/.exec(line)
     if (fenceMatch) fence = fence === null ? fenceMatch[1]! : fence === fenceMatch[1] ? null : fence
     const heading = fence === null ? /^##\s+(.+?)\s*#*\s*$/.exec(line) : null
-    const known = heading ? SECTION_HEADINGS[heading[1]!.toLowerCase()] : undefined
-    if (known && (known !== 'reproSteps' || type === 'Bug')) {
+    const name = heading?.[1]!.toLowerCase()
+    const builtIn = name === undefined ? undefined : SECTION_HEADINGS[name]
+    const known = builtIn && (builtIn !== 'reproSteps' || type === 'Bug') ? builtIn : name === undefined ? undefined : custom.get(name)
+    if (known) {
       current = known
       continue
     }
     if (heading) current = 'description'
-    parts[current].push(line)
+    parts.get(current)!.push(line)
   }
-  const text = (lines: string[]) => lines.join('\n').trim()
-  const sections: WorkItemSections = { description: text(parts.description), acceptanceCriteria: text(parts.acceptanceCriteria) }
-  if (type === 'Bug') sections.reproSteps = text(parts.reproSteps)
-  return sections
+  const text = (key: string) => parts.get(key)!.join('\n').trim()
+  const sections: WorkItemSections = { description: text('description'), acceptanceCriteria: text('acceptanceCriteria') }
+  if (type === 'Bug') sections.reproSteps = text('reproSteps')
+  const customSections = Object.fromEntries(longText.map(({ definition }) => [definition.referenceName, text(definition.referenceName)]))
+  return { sections, custom: customSections }
+}
+
+/**
+ * Splits the body at its `##` headings. Text under any other heading, or none,
+ * stays in Description. Given the type's long-text Custom fields, their
+ * sections are theirs, not Description's (ADO #698).
+ */
+export function parseSections(body: string, type?: string, longText: readonly LongTextSection[] = []): WorkItemSections {
+  return splitBody(body, type, longText).sections
+}
+
+/** The text of each long-text Custom field's section, by reference name: empty for one the body hasn't (ADO #698). */
+export function customSectionsOf(body: string, type: string | undefined, longText: readonly LongTextSection[]): Record<string, string> {
+  return splitBody(body, type, longText).custom
 }
 
 /** The sections of a Work Item's full text (frontmatter stripped), as the check parses them. */
-export function sectionsOf(text: string, type?: string): WorkItemSections {
+export function sectionsOf(text: string, type?: string, longText: readonly LongTextSection[] = []): WorkItemSections {
   const split = splitFrontMatter(text)
-  return parseSections(split ? split.body : text, type)
+  return parseSections(split ? split.body : text, type, longText)
 }
 
-/** The sections as a body, in their usual order: an empty one too when `emptySections`, and Description, always first. */
-function renderSections(type: WorkItemType, sections: Partial<WorkItemSections>, emptySections: boolean): string {
+/** The text of each long-text Custom field's section in a Work Item's full text (ADO #698). */
+export function customSectionsOfText(text: string, type: string | undefined, longText: readonly LongTextSection[]): Record<string, string> {
+  const split = splitFrontMatter(text)
+  return customSectionsOf(split ? split.body : text, type, longText)
+}
+
+/**
+ * The sections as a body, in their usual order: an empty one too when
+ * `emptySections`, and Description, always first. Then the long-text Custom
+ * fields that have text, in `custom`'s order (ADO #698).
+ */
+function renderSections(
+  type: WorkItemType,
+  sections: Partial<WorkItemSections>,
+  emptySections: boolean,
+  custom: readonly { heading: string; text: string }[] = [],
+): string {
   const block = (heading: string, text = '') =>
     text.trim() ? `## ${heading}\n\n${text.trim()}\n\n` : emptySections ? `## ${heading}\n\n` : ''
   return [
@@ -509,6 +585,7 @@ function renderSections(type: WorkItemType, sections: Partial<WorkItemSections>,
     block('Description', sections.description) || '## Description\n\n',
     type === 'Bug' ? block('Repro Steps', sections.reproSteps) : '',
     block('Acceptance Criteria', sections.acceptanceCriteria),
+    ...custom.map(({ heading, text }) => (text.trim() ? `## ${heading}\n\n${text.trim()}\n\n` : '')),
   ]
     .join('')
     .trimEnd()
@@ -521,14 +598,16 @@ function renderSections(type: WorkItemType, sections: Partial<WorkItemSections>,
  * trimmed and without the empty ones, so the tab's own save comes back with
  * a new paragraph or a heading just typed gone; taken as a change on disk,
  * that would pull them from under the caret. The frontmatter is `text`'s.
+ * `longText`: the type's long-text Custom field sections, whose order and
+ * empty headings the store doesn't keep either (ADO #698).
  */
-export function withSavedBody(text: string, saved: string): string {
+export function withSavedBody(text: string, saved: string, longText: readonly LongTextSection[] = []): string {
   const split = splitFrontMatter(text)
   const from = splitFrontMatter(saved)
   if (!split || !from || split.body === from.body) return text
   const type = frontMatterValue(text, 'type')
   const kind = typeof type === 'string' ? type : undefined
-  const same = JSON.stringify(parseSections(split.body, kind)) === JSON.stringify(parseSections(from.body, kind))
+  const same = JSON.stringify(splitBody(split.body, kind, longText)) === JSON.stringify(splitBody(from.body, kind, longText))
   return same ? `${text.slice(0, text.length - split.body.length)}${from.body}` : text
 }
 
@@ -536,12 +615,15 @@ export function withSavedBody(text: string, saved: string): string {
  * The text of a Work Item file: frontmatter in the usual key order, then its
  * sections. A new file has every section's heading to fill in; a stored Work
  * Item's text (ADO #573) leaves out the empty ones, bar Description, as its
- * file would have had them: `{ emptySections: false }`.
+ * file would have had them: `{ emptySections: false }`. With its type's
+ * `fieldDefinitions`, an ADO Work Item's short Custom fields follow the
+ * built-in keys (ADO #697), and its long-text ones are sections after
+ * Acceptance Criteria (ADO #698), their values as Markdown.
  */
 export function newWorkItemText(
-  fields: WorkItemFields,
+  fields: WorkItemFields & Pick<WorkItem, 'customFields'>,
   sections: Partial<WorkItemSections> = {},
-  { emptySections = true }: { emptySections?: boolean } = {},
+  { emptySections = true, fieldDefinitions }: { emptySections?: boolean; fieldDefinitions?: readonly AdoFieldDefinition[] } = {},
 ): string {
   const ordered: Record<string, unknown> = {
     id: fields.id,
@@ -565,7 +647,13 @@ export function newWorkItemText(
     .filter(([, value]) => value !== undefined)
     .map(([key, value]) => `${key}: ${yamlValue(value)}\n`)
     .join('')
-  return `---\n${yaml}---\n\n${renderSections(fields.type, sections, emptySections)}\n`
+  // Its short Custom fields after the built-in keys, by display name; an empty one as `Custom.Risk:` (ADO #697).
+  const custom = tabCustomFields(fieldDefinitions, fields.customFields)
+    .map(({ definition, value }) => (value === null ? `${definition.referenceName}:\n` : `${definition.referenceName}: ${yamlValue(value)}\n`))
+    .join('')
+  // Its long text as sections, by display name; an empty one left out (ADO #698).
+  const long = longTextSections(fieldDefinitions).map(({ definition, heading }) => ({ heading, text: longTextValue(fields.customFields?.[definition.referenceName]) }))
+  return `---\n${yaml}${custom}---\n\n${renderSections(fields.type, sections, emptySections, long)}\n`
 }
 
 // ---------------------------------------------------------------------------
@@ -577,6 +665,9 @@ interface Parsed {
   problems: string[]
   fields: Partial<WorkItemFields>
   sections: WorkItemSections
+  /** An ADO Work Item's Custom fields with the text's edits on them. */
+  customFields?: Record<string, unknown>
+  warnings?: string[]
 }
 
 const isWholeNumber = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value)
@@ -584,7 +675,7 @@ const list = (values: readonly (string | number)[]) =>
   values.length === 1 ? String(values[0]) : `${values.slice(0, -1).join(', ')} or ${values[values.length - 1]}`
 
 /** One file on its own: everything but duplicate IDs and Parents, which need the others. */
-function parseOne({ path, text }: WorkItemSource, states: StateSources, lenientState = false): Parsed {
+function parseOne({ path, text, customFields: stored }: WorkItemSource, states: StateSources, lenientState = false, lenientCustomFields = false): Parsed {
   const repo = workItemRepoOf(path) ?? ''
   const problems: string[] = []
   const fields: Partial<WorkItemFields> = {}
@@ -690,26 +781,48 @@ function parseOne({ path, text }: WorkItemSource, states: StateSources, lenientS
     else problems.push('rank must be a number.')
   }
 
-  return { path, repo, problems, fields, sections: parseSections(split.body, fields.type) }
+  // An ADO Work Item's dotted keys and long-text sections are its Custom fields (ADO #697, #698); a Local one has none.
+  const definitions = states.repos[repo]?.backend === 'ado' && fields.type ? fieldDefinitionsFor(states, repo, fields.type) : undefined
+  const body = splitBody(split.body, fields.type, longTextSections(definitions))
+  const sections = body.sections
+  if (states.repos[repo]?.backend !== 'ado' || !fields.type) return { path, repo, problems, fields, sections }
+  const custom = checkCustomFields({
+    data, type: fields.type, definitions, sections: body.custom, stored, lenient: lenientCustomFields,
+  })
+  problems.push(...custom.problems)
+  return { path, repo, problems, fields, sections, customFields: custom.customFields, warnings: custom.warnings }
+}
+
+/** A checked file's Work Item, with its Custom fields when it has any. */
+function itemOf(file: Parsed, done: boolean): WorkItem {
+  const item: WorkItem = { ...(file.fields as WorkItemFields), path: file.path, repo: file.repo, done, sections: file.sections }
+  if (file.customFields && Object.keys(file.customFields).length > 0) item.customFields = file.customFields
+  return item
+}
+
+function validOf(file: Parsed, done: boolean): CheckedWorkItem {
+  const item = itemOf(file, done)
+  return { status: 'valid', path: file.path, repo: file.repo, item, ...(file.warnings?.length ? { warnings: file.warnings } : {}) }
 }
 
 /**
  * Parses one Work Item snapshot on its own (without cross-item Parent checks
  * and allowing any string State) for three-way merging a stale save against
- * its base before validating the merged result.
+ * its base before validating the merged result. `lenientCustomFields`, for
+ * the base: a Custom field value the check would refuse is taken as unchanged.
  */
 export function parseWorkItem(
   source: WorkItemSource,
   states: readonly WorkspaceState[] | StateSources = DEFAULT_STATES,
+  { lenientCustomFields = false }: { lenientCustomFields?: boolean } = {},
 ): CheckedWorkItem {
   const from = asStateSources(states)
-  const file = parseOne(source, from, true)
+  const file = parseOne(source, from, true, lenientCustomFields)
   if (file.problems.length > 0) {
     return { status: 'invalid', path: file.path, repo: file.repo, problems: file.problems, id: file.fields.id, title: file.fields.title }
   }
   const fields = file.fields as WorkItemFields
-  const done = isDoneState(statesFor(from, file.repo, fields.type), fields.state)
-  return { status: 'valid', path: file.path, repo: file.repo, item: { ...fields, path: file.path, repo: file.repo, done, sections: file.sections } }
+  return validOf(file, isDoneState(statesFor(from, file.repo, fields.type), fields.state))
 }
 
 /**
@@ -767,9 +880,7 @@ export function checkWorkItems(
       return { status: 'invalid', path: file.path, repo: file.repo, problems: file.problems, id: file.fields.id, title: file.fields.title }
     }
     const fields = file.fields as WorkItemFields
-    const done = isDoneState(statesFor(from, file.repo, fields.type), fields.state)
-    const item = { ...fields, path: file.path, repo: file.repo, done, sections: file.sections }
-    return { status: 'valid', path: file.path, repo: file.repo, item }
+    return validOf(file, isDoneState(statesFor(from, file.repo, fields.type), fields.state))
   })
 }
 

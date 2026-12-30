@@ -6,7 +6,7 @@ import { CONFLICT, DELETE_CONFLICT, OUT_OF_SCOPE, THEN } from '../shared/syncFai
 import { defaultQueue, WORK_ITEM_TYPES, type WorkItemType } from '../shared/workItems'
 import type { RepoWorkItems } from '../shared/workItemsBackend'
 import {
-  adoScopes, apply, bodies, discoverProcess, draftQuery, tagsOf, fromAdo, inArea, names, ownsRow, query, splitEdit, toAdo,
+  adoScopes, apply, bodies, combine, markdownFieldsOf, discoverProcess, isLongText, draftQuery, tagsOf, fromAdo, hasField, inArea, names, ownsRow, query, splitEdit, toAdo,
   type AdoConfig, OPTIONAL_FIELDS, type Patch, type SyncClient, type Values, type WorkItemEdit,
 } from './adoWorkItems'
 import { adoPrefix, adoUid, type AdoProcess, type QueuedChange, type Sidecar, type SyncOp, type StoredWorkItem, type WorkItemDb } from './workItemDb'
@@ -61,7 +61,7 @@ export interface SyncRepo {
 const labels: Record<keyof Values, string> = {
   parentUid: 'Parent', deleted: 'Deletion', title: 'Title', state: 'State', priority: 'Priority', storyPoints: 'Story points',
   tags: 'Tags', due: 'Due date', timeSpentMinutes: 'Time spent', description: 'Description',
-  acceptanceCriteria: 'Acceptance criteria', reproSteps: 'Repro steps',
+  acceptanceCriteria: 'Acceptance criteria', reproSteps: 'Repro steps', customFields: 'Custom fields',
 }
 
 function userMessage(error: unknown) {
@@ -69,6 +69,9 @@ function userMessage(error: unknown) {
   for (const key of Object.keys(names) as (keyof typeof names)[]) message = message.replaceAll(names[key], labels[key])
   return message
 }
+
+/** `name` in `message` as a whole name, not part of a longer one: `Custom.Risk` isn't in `Custom.RiskLevel`. */
+const named = (name: string) => new RegExp(`(?<![\\w.])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\w)`, 'g')
 
 const held = (change: QueuedChange) => change.lastError?.startsWith(CONFLICT)
 const backoff = (attempts: number) => Math.min(120_000, 1000 * 2 ** attempts)
@@ -118,7 +121,7 @@ function worker({ db, ado, changed, now, timers = globalThis, pushDelays = TEXT_
     if (!info) return
     for (const change of db.syncQueue.pending({ uid })) {
       const patch = change.patch as Patch
-      const lacking = OPTIONAL_FIELDS.filter(([key]) => key in patch.values && !info.fields.includes(names[key]))
+      const lacking = OPTIONAL_FIELDS.filter(([key]) => key in patch.values && !hasField(info.fields, names[key]))
       if (!lacking.length) continue
       for (const [key] of lacking) {
         delete patch.before[key]
@@ -189,8 +192,12 @@ function worker({ db, ado, changed, now, timers = globalThis, pushDelays = TEXT_
     arm(waitFor(uid), 'soon', delay)
   }
 
-  function scheduleEdit(uid: string, values: Values) {
-    if (!Object.keys(values).every(key => textFields.has(key))) return schedule(uid)
+  function scheduleEdit(item: StoredWorkItem, values: Values) {
+    const { uid } = item
+    const fields = knownProcess().types[item.type]?.fields ?? []
+    const text = (key: string) => textFields.has(key)
+      || (key === 'customFields' && Object.keys(values.customFields!).every(ref => isLongText(fields, ref)))
+    if (!Object.keys(values).every(text)) return schedule(uid)
     const wait = waitFor(uid)
     arm(wait, 'quiet', pushDelays.quiet)
     if (!wait.cap) arm(wait, 'cap', pushDelays.max)
@@ -216,7 +223,7 @@ function worker({ db, ado, changed, now, timers = globalThis, pushDelays = TEXT_
     const item: StoredWorkItem = {
       uid, remoteId, repo, backend: 'ado', rev: 0, type, parentUid, title: input.title, state, tags: [], areaPath: config.areaPath ?? undefined,
       done: false, deleted: false, createdAt: at, updatedAt: at, description: '', acceptanceCriteria: '', reproSteps: '',
-      bodyFormat: { description: 'Markdown', acceptanceCriteria: 'Markdown', reproSteps: 'Markdown' },
+      bodyFormat: { description: 'Markdown', acceptanceCriteria: 'Markdown', reproSteps: 'Markdown' }, customFields: {},
     }
     apply(item, edit, process)
     const category = process.types[type]?.states.find(s => s.name === state)?.category
@@ -256,7 +263,10 @@ function worker({ db, ado, changed, now, timers = globalThis, pushDelays = TEXT_
       }
     }
     const keys = Object.keys(values) as (keyof Values)[]
-    const before = Object.fromEntries(keys.map(key => [key, item[key] ?? null]))
+    const before: Values = Object.fromEntries(keys.filter(key => key !== 'customFields').map(key => [key, item[key] ?? null]))
+    if (values.customFields) {
+      before.customFields = Object.fromEntries(Object.keys(values.customFields).map(ref => [ref, item.customFields[ref] ?? null]))
+    }
     // One kept in the sidecar too stays off the row until Azure DevOps has it.
     const kept = OPTIONAL_FIELDS.filter(([, side]) => local[side] !== undefined).map(([key]) => key as string)
     apply(item, Object.fromEntries(Object.entries(values).filter(([key]) => !kept.includes(key))), knownProcess())
@@ -267,7 +277,7 @@ function worker({ db, ado, changed, now, timers = globalThis, pushDelays = TEXT_
       db.sidecar.set(uid, local)
       if (keys.length) db.syncQueue.enqueue({ uid, op, baseRev: item.rev, patch: { before, values } })
     })
-    if (keys.length) scheduleEdit(uid, values)
+    if (keys.length) scheduleEdit(item, values)
     changed({ uids: [uid] })
   }
 
@@ -290,31 +300,47 @@ function worker({ db, ado, changed, now, timers = globalThis, pushDelays = TEXT_
     const changes = db.syncQueue.pending({ uid: remote.uid })
     if (changes.length) {
       const patches = changes.map(c => c.patch as Patch)
-      const values: Values = Object.assign({}, ...patches.map(p => p.values))
-      const before: Values = Object.assign({}, ...patches.map(p => p.before).reverse())
+      const values = combine(patches.map(p => p.values))
+      const before = combine(patches.map(p => p.before).reverse())
       const conflicts: string[] = []
       const drop: (keyof Values)[] = []
+      const dropCustom: string[] = []
       const newer = !acknowledged && remote.rev > (changes[0]!.baseRev ?? 0)
       if (newer) {
+        // Each Custom field is a field of its own here, named as the Tab labels it.
+        const compare = (current: unknown, base: unknown, local: unknown) => {
+          const [now, was, mine] = [current, base, local].map(value => JSON.stringify(value ?? null))
+          return mine === now || mine === was ? 'drop' : now !== was ? 'conflict' : 'keep'
+        }
         for (const key of Object.keys(before) as (keyof Values)[]) {
-          const current = JSON.stringify(remote[key] ?? null)
-          const base = JSON.stringify(before[key])
-          const local = JSON.stringify(values[key])
-          if (local === current || local === base) drop.push(key)
-          else if (current !== base) conflicts.push(labels[key])
+          if (key === 'customFields') continue
+          const outcome = compare(remote[key], before[key], values[key])
+          if (outcome === 'drop') drop.push(key)
+          else if (outcome === 'conflict') conflicts.push(labels[key])
+        }
+        const definitions = processOf().types[remote.type]?.fields ?? []
+        for (const [ref, base] of Object.entries(before.customFields ?? {})) {
+          const outcome = compare(remote.customFields[ref], base, values.customFields?.[ref])
+          if (outcome === 'drop') dropCustom.push(ref)
+          else if (outcome === 'conflict') conflicts.push(definitions.find(field => field.referenceName === ref)?.name ?? ref)
         }
       }
       // Neither a converged value nor an edit undone locally should be
       // overwritten by a later retry of a different field.
-      for (const key of drop) delete values[key]
+      const prune = (patch: Values) => {
+        for (const key of drop) delete patch[key]
+        if (!patch.customFields) return
+        for (const ref of dropCustom) delete patch.customFields[ref]
+        if (!Object.keys(patch.customFields).length) delete patch.customFields
+      }
+      const touches = (patch: Values) => drop.some(key => key in patch) || dropCustom.some(ref => ref in (patch.customFields ?? {}))
+      prune(values)
       let head: QueuedChange | undefined
       for (const change of changes) {
         const patch = change.patch as Patch
-        if (drop.some(key => key in patch.values)) {
-          for (const key of drop) {
-            delete patch.before[key]
-            delete patch.values[key]
-          }
+        if (touches(patch.values)) {
+          prune(patch.before)
+          prune(patch.values)
           if (!Object.keys(patch.values).length) {
             db.syncQueue.dequeue(change.id)
             continue
@@ -358,7 +384,7 @@ function worker({ db, ado, changed, now, timers = globalThis, pushDelays = TEXT_
     }
   }
 
-  async function createOrAdopt(item: StoredWorkItem, changes: QueuedChange[], fields: AdoFieldValues, values: Values) {
+  async function createOrAdopt(item: StoredWorkItem, changes: QueuedChange[], fields: AdoFieldValues, values: Values, markdown: string[]) {
     const first = changes[0]!
     const patch = first.patch as Patch
     const token = patch.sent?.token ?? 'pm-draft:' + randomUUID()
@@ -381,7 +407,7 @@ function worker({ db, ado, changed, now, timers = globalThis, pushDelays = TEXT_
     const required = [names.title, names.tags, 'System.AreaPath']
     if (config.filters.assignedToMe) required.push('System.AssignedTo')
     for (const ref of required) {
-      if (!info?.fields.includes(ref)) throw new Error(`Cannot create a ${item.type} without ${ref}.`)
+      if (!info || !hasField(info.fields, ref)) throw new Error(`Cannot create a ${item.type} without ${ref}.`)
     }
     fields['System.AreaPath'] = config.areaPath
     if (config.filters.assignedToMe) fields['System.AssignedTo'] = await userFor(config)
@@ -391,7 +417,8 @@ function worker({ db, ado, changed, now, timers = globalThis, pushDelays = TEXT_
     fields[names.tags] = [...(values.tags ?? []), token].join('; ')
     patch.sent = { token, through: changes.at(-1)!.id }
     db.syncQueue.replacePatch(first.id, patch)
-    return ado.createWorkItem(scope, info?.remoteType ?? item.type, { fields, parentId: parent })
+    // Markdown for each multiline field it is created with, an html Custom field's too (ADO #698).
+    return ado.createWorkItem(scope, info?.remoteType ?? item.type, { fields, markdown: markdown.filter(name => typeof fields[name] === 'string'), parentId: parent })
   }
 
   async function push(uid: string, retryConflict = true, explicit = false): Promise<void> {
@@ -418,9 +445,9 @@ function worker({ db, ado, changed, now, timers = globalThis, pushDelays = TEXT_
       db.transaction(() => merge(remote))
       return push(uid, false)
     }
-    const values: Values = Object.assign({}, ...changes.map(c => (c.patch as Patch).values))
+    const values = combine(changes.map(c => (c.patch as Patch).values))
     const fields = toAdo(values, item.type, process.types[item.type]?.fields ?? [])
-    const markdown = bodies.filter(k => item.bodyFormat[k] === 'Markdown' && names[k] in fields).map(k => names[k])
+    const markdown = markdownFieldsOf(item, fields, process.types[item.type]?.fields ?? [])
     let row
     try {
       if (first.op === 'delete') {
@@ -439,13 +466,15 @@ function worker({ db, ado, changed, now, timers = globalThis, pushDelays = TEXT_
       } else if (first.op === 'reparent') {
         row = await ado.setParent(scope, item.remoteId, parentId(values.parentUid), first.baseRev)
       } else if (first.op === 'create') {
-        row = await createOrAdopt(item, changes, fields, values)
+        row = await createOrAdopt(item, changes, fields, values, markdown)
         if (!row) return
       } else {
         row = await ado.updateWorkItem(scope, item.remoteId, { rev: first.baseRev, fields, markdown })
       }
     } catch (error) {
-      if (closed || !retryConflict || !(error instanceof AzError && error.kind === 'conflict')) throw error
+      const conflicted = error instanceof AzError && error.kind === 'conflict'
+      if (!conflicted && !closed) throw await refused(item.type, values, error)
+      if (closed || !retryConflict || !conflicted) throw error
       const remote = await latest(item)
       if (closed) return
       if (!remote) return missing(uid)
@@ -477,6 +506,38 @@ function worker({ db, ado, changed, now, timers = globalThis, pushDelays = TEXT_
     } else if (queue.length > changes.length && !waiting.get(uid)?.soon) {
       await push(uid)
     }
+  }
+
+  /**
+   * A push Azure DevOps refused, its message naming the patch's Custom fields
+   * by display name (spec §10). One that names any of them, by either name,
+   * failed on a field that may have been removed, retyped or made read-only,
+   * so the definitions are read again for the Tab to show. The patch is never
+   * trimmed: Azure DevOps refuses all of it, so it all waits for Retry or Revert.
+   */
+  async function refused(type: WorkItemType, values: Values, error: unknown) {
+    if (!values.customFields || !(error instanceof AzError) || error.kind !== 'other') return error
+    const definitions = knownProcess().types[type]?.fields ?? []
+    let mentioned = false
+    let message = error.message
+    for (const ref of Object.keys(values.customFields)) {
+      const name = definitions.find(field => field.referenceName === ref)?.name
+      if (named(ref).test(message)) {
+        mentioned = true
+        if (name) message = message.replace(named(ref), () => name)
+      } else if (name && named(name).test(message)) mentioned = true
+    }
+    if (!mentioned) return error
+    try {
+      const process = await discoverProcess(ado, scope, () => closed)
+      if (!closed) {
+        db.processCache.set(org, project, process)
+        changed({ uids: [] })
+      }
+    } catch {
+      // The refusal is what the sync panel shows; the next Sync reads them again.
+    }
+    return new AzError(error.kind, message, error.detail)
   }
 
   async function revert(uid: string): Promise<string[]> {

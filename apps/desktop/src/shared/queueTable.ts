@@ -1,10 +1,24 @@
 // The Backlog's table (Work Item 235) and the Archive's (236), as
 // pure functions over checked Work Items: which rows a Queue's table lists,
-// in what order, and what its filters narrow. No UI here.
+// in what order, what its filters narrow, and which chosen Custom fields it
+// shows as columns. No UI here.
 
 import { byRank, byRepo } from './board'
 import { siblingGroup, type QueueRankMove } from './boardMoves'
-import { hasFamily, parentLookup, validItems, type CheckedWorkItem, type Queue, type WorkItem, type WorkItemType } from './workItems'
+import { repoBoard, type BoardSettingsByRepo } from './boardSettings'
+import { customFieldAccess } from './customFields'
+import { shownCustomFields, type ShownCustomField } from './customFieldValues'
+import {
+  fieldDefinitionsFor,
+  hasFamily,
+  parentLookup,
+  validItems,
+  type CheckedWorkItem,
+  type Queue,
+  type StateSources,
+  type WorkItem,
+  type WorkItemType,
+} from './workItems'
 
 /** What narrows a Queue's table. Each part left empty means "any". */
 export interface TableFilter {
@@ -306,4 +320,49 @@ export function archiveMonth(updated: string | undefined): string {
 /** The Repos holding valid Work Items, home first, for a table's Repo filter. */
 export function tableRepos(checked: readonly CheckedWorkItem[]): string[] {
   return [...new Set(checked.flatMap((c) => (c.status === 'valid' ? [c.repo] : [])))].sort(byRepo)
+}
+
+/** A chosen Custom field shown as a table column (docs/specs/board-settings-custom-fields.md, section 8). */
+export interface CustomFieldColumn {
+  referenceName: string
+  /** The display name, its header. */
+  name: string
+}
+
+const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+
+/**
+ * The Custom field columns of a table showing `repos` (in the order given): the union of
+ * their Board settings' `fields`, matched by reference name ignoring case, in the first
+ * Repo's order and then each other's new ones. A field gets a column only when a Repo that
+ * chose it has a cached type defining it and it isn't never shown, as a card shows it, so a
+ * Local Repo, or one whose definitions aren't cached yet, adds none. The header is the
+ * display name from the first such Repo.
+ */
+export function customFieldColumns(repos: readonly string[], boards: BoardSettingsByRepo, sources: StateSources): CustomFieldColumn[] {
+  const columns: (CustomFieldColumn | { referenceName: string; name: null })[] = []
+  for (const repo of repos) {
+    const own = sources.repos[repo]
+    const definitions = own?.backend === 'ado' ? Object.values(own.fields ?? {}).flatMap((fields) => fields ?? []) : []
+    for (const chosen of repoBoard(boards, repo).fields) {
+      let at = columns.findIndex((column) => sameName(column.referenceName, chosen))
+      if (at === -1) at = columns.push({ referenceName: chosen, name: null }) - 1
+      if (columns[at]!.name !== null) continue
+      const definition = definitions.find((field) => sameName(field.referenceName, chosen))
+      if (definition && customFieldAccess(definition.referenceName, definition) !== 'never') {
+        columns[at] = { referenceName: definition.referenceName, name: definition.name }
+      }
+    }
+  }
+  return columns.filter((column): column is CustomFieldColumn => column.name !== null)
+}
+
+/**
+ * A Work Item's cell in the Custom field column `referenceName`: the field as its card
+ * shows it, or null for a blank cell, when it is empty, its Repo didn't choose the field,
+ * or its type lacks it.
+ */
+export function customFieldCell(item: WorkItem, referenceName: string, boards: BoardSettingsByRepo, sources: StateSources): ShownCustomField | null {
+  const chosen = repoBoard(boards, item.repo).fields.filter((name) => sameName(name, referenceName))
+  return shownCustomFields(chosen, item.customFields, fieldDefinitionsFor(sources, item.repo, item.type))[0] ?? null
 }

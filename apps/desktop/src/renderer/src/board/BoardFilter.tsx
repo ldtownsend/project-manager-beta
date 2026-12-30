@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { activeFilters, boardTags, parentLevel, type BoardFilter as Filter, type BoardView } from '../../../shared/board'
 import { parentChoices } from '../../../shared/boardAdd'
+import { fieldFilterOf, withFieldFilter, type FieldFilterRow, type FieldFilterValue } from '../../../shared/boardFieldFilters'
 import { idFromFileName, workItemRepoOf, type CheckedWorkItem } from '../../../shared/workItems'
 import { FIELD } from './FilterBar'
 
@@ -8,19 +9,22 @@ import { FIELD } from './FilterBar'
  * Active's Filter button, after the shared filter bar's Repo dropdown (#202):
  * its menu narrows the Board by Parent (a Work Item of the innermost box
  * level the pills draw; with several Repos, `repos`, labelled by `nameOf`)
- * and by tags. The button shows how many of those are on. The title, types
+ * by tags, and by the shown Repos' chosen Custom fields (`fields`, spec
+ * section 9). The button shows how many of those are on. The title, types
  * and Repo are the bar's. No swimlanes.
  */
 export function BoardFilter({
   view,
   checked,
   repos,
+  fields,
   nameOf,
   onChange,
 }: {
   view: BoardView
   checked: readonly CheckedWorkItem[]
   repos: readonly string[]
+  fields: readonly FieldFilterRow[]
   nameOf: (repo: string) => string
   onChange: (filter: Filter) => void
 }) {
@@ -66,7 +70,7 @@ export function BoardFilter({
             </span>
           )}
         </button>
-        {open && <FilterMenu view={view} checked={checked} repos={repos} nameOf={nameOf} onChange={onChange} />}
+        {open && <FilterMenu view={view} checked={checked} repos={repos} fields={fields} nameOf={nameOf} onChange={onChange} />}
       </div>
     </div>
   )
@@ -76,12 +80,14 @@ function FilterMenu({
   view,
   checked,
   repos,
+  fields,
   nameOf,
   onChange,
 }: {
   view: BoardView
   checked: readonly CheckedWorkItem[]
   repos: readonly string[]
+  fields: readonly FieldFilterRow[]
   nameOf: (repo: string) => string
   onChange: (filter: Filter) => void
 }) {
@@ -147,6 +153,9 @@ function FilterMenu({
           ))}
         </div>
       </fieldset>
+      {fields.map((row) => (
+        <FieldRow key={row.referenceName} row={row} filter={filter} onChange={onChange} />
+      ))}
       {activeFilters(filter) > 0 && (
         <button
           type="button"
@@ -157,6 +166,70 @@ function FilterMenu({
         </button>
       )}
     </div>
+  )
+}
+
+const HEADING = 'text-muted-foreground text-xs font-semibold tracking-wide uppercase'
+
+/** One chosen Custom field's row: a picklist's items to tick, Any / Yes / No, or a "contains" box. */
+function FieldRow({ row, filter, onChange }: { row: FieldFilterRow; filter: Filter; onChange: (filter: Filter) => void }) {
+  const value = fieldFilterOf(filter.fields, row.referenceName)
+  const set = (next: FieldFilterValue | undefined) => onChange(withFieldFilter(filter, row.referenceName, next))
+  if (row.control === 'picklist') {
+    const picked = Array.isArray(value) ? value : []
+    return (
+      <fieldset className="flex flex-col gap-1" aria-label={row.name}>
+        <legend title={row.referenceName} className={`${HEADING} pb-1`}>
+          {row.name}
+        </legend>
+        <div className="flex max-h-48 flex-col gap-1 overflow-y-auto">
+          {row.items.map((item) => (
+            <label key={item} className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={picked.includes(item)}
+                onChange={() => set(picked.includes(item) ? picked.filter((v) => v !== item) : [...picked, item])}
+              />
+              <span className="truncate">{item}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+    )
+  }
+  if (row.control === 'boolean') {
+    return (
+      <label className="flex flex-col gap-1">
+        <span title={row.referenceName} className={HEADING}>
+          {row.name}
+        </span>
+        <select
+          aria-label={row.name}
+          className={`${FIELD} w-full`}
+          value={value === true ? 'yes' : value === false ? 'no' : ''}
+          onChange={(event) => set(event.target.value === '' ? undefined : event.target.value === 'yes')}
+        >
+          <option value="">Any</option>
+          <option value="yes">Yes</option>
+          <option value="no">No</option>
+        </select>
+      </label>
+    )
+  }
+  return (
+    <label className="flex flex-col gap-1">
+      <span title={row.referenceName} className={HEADING}>
+        {row.name}
+      </span>
+      <input
+        type="text"
+        aria-label={row.name}
+        placeholder="Contains…"
+        className={`${FIELD} w-full`}
+        value={typeof value === 'string' ? value : ''}
+        onChange={(event) => set(event.target.value)}
+      />
+    </label>
   )
 }
 

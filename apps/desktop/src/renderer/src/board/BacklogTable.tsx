@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { newBacklogWorkItem } from '../../../shared/boardAdd'
+import type { BoardSettingsByRepo } from '../../../shared/boardSettings'
 import type { QueueRankMove } from '../../../shared/boardMoves'
 import { backlogOutline, outlineMoves, tableRepos } from '../../../shared/queueTable'
 import { stateBlock, statesFor, type CheckedWorkItem, type Queue, type State, type StateSources, type WorkItem, type WorkspaceState } from '../../../shared/workItems'
@@ -10,7 +11,7 @@ import { AddWorkItemForm } from './AddWorkItem'
 import type { OpenWorkItem } from './BoardTab'
 import { Tags } from './markers'
 import { FilterBar } from './FilterBar'
-import { QueueTable, rowId, useCollapsed, useTableFilter, type TableColumn } from './QueueTable'
+import { customFieldTableColumns, QueueTable, rowId, useCollapsed, useTableFilter, type TableColumn } from './QueueTable'
 
 /** Moves Work Items to a Queue (and with `state`, to that State), telling open tabs and the views what was written. */
 async function setQueue(paths: string[], queue: Queue, state?: State): Promise<void> {
@@ -36,13 +37,15 @@ async function rerank(moves: QueueRankMove[]): Promise<void> {
  * their siblings by dragging or ⌥ + ↑ and ↓, go to Active through their "→ Active…" menu of
  * States, and a selection moves to Active or the Archive together. A done
  * Work Item is flagged with a light tint, an amber left edge and ⚠ <State>,
- * with Archive and Reopen on hover.
+ * with Archive and Reopen on hover. The Repos' chosen Custom fields are
+ * columns after Tags.
  */
 export function BacklogTable({
   checked,
   repo,
   onRepo,
   states,
+  boards,
   nameOf,
   onOpen,
 }: {
@@ -51,6 +54,8 @@ export function BacklogTable({
   repo: string | null
   onRepo: (repo: string | null) => void
   states: StateSources
+  /** Each Repo's Board settings, whose chosen Custom fields are columns (spec section 8). */
+  boards: BoardSettingsByRepo
   nameOf: (repo: string) => string
   onOpen: OpenWorkItem
 }) {
@@ -67,6 +72,7 @@ export function BacklogTable({
     // No Parent column: the outline's indent shows each Parent, and a context row a Parent's Queue.
     { header: 'State', className: 'w-36', cell: (row) => <StateCell item={row.item} states={statesOf(row.item)} /> },
     { header: 'Tags', cell: (row) => <Tags tags={row.item.tags} /> },
+    ...customFieldTableColumns(filter.repo !== null ? [filter.repo] : repos, boards, states),
     { header: 'Rank', className: 'w-16 text-xs text-muted-foreground', cell: (row) => row.item.rank ?? '—' },
   ]
 
